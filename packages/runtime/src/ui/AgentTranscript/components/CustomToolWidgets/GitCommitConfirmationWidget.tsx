@@ -543,6 +543,12 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   const repoPath: string | undefined = args.repoPath;
   const targetWorktree: { path: string; branch: string | null } | undefined =
     args.targetWorktree && typeof args.targetWorktree.path === 'string' ? args.targetWorktree : undefined;
+  // The server requires manual approval for a sibling worktree, even when
+  // global auto-commit is on. Codex's tool-start row carries workingDirectory;
+  // the server's synthetic row carries the resolved targetWorktree instead.
+  const requiresManualApproval = !!targetWorktree ||
+    (typeof args.workingDirectory === 'string' && args.workingDirectory.length > 0);
+  const autoCommitForProposal = !!host?.autoCommitEnabled && !requiresManualApproval;
   const repoLabel = useMemo(
     () => (repoPath ? repoPath.split('/').filter(Boolean).pop() : undefined),
     [repoPath]
@@ -911,7 +917,7 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   // preference predicate covers only the moment before the host row lands.
   const hostAutoApproved: boolean | undefined =
     typeof args.autoApproved === 'boolean' ? args.autoApproved : undefined;
-  const autoApproved = hostAutoApproved ?? (!!host?.autoCommitEnabled && !targetWorktree);
+  const autoApproved = hostAutoApproved ?? autoCommitForProposal;
   if (autoApproved && !isCommitting) {
     return (
       <div data-testid="git-commit-widget" data-state="committing"

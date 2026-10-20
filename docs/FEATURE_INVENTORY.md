@@ -551,6 +551,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Sound notifications
 - Auto-updater with toast notification
 - Deferred restart (waits for active AI sessions)
+- Opt-in macOS local-build queue: with the companion local installer, approve a staged build for the next quit/reopen or restart; approval is bound to that build, and activation happens before sessions or databases open.
 - Linux `.deb` package for Debian and Ubuntu, which starts on Ubuntu 24.04 and later where the AppImage is blocked by AppArmor's user-namespace restriction
 - SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; databases up to 1 GiB are migrated automatically at startup and larger ones migrate only from Database settings; backup and recovery controls in Database settings
 
