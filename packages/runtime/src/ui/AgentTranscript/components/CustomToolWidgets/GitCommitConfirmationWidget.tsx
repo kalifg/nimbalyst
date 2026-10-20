@@ -548,6 +548,12 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   const repoPath: string | undefined = args.repoPath;
   const targetWorktree: { path: string; branch: string | null } | undefined =
     args.targetWorktree && typeof args.targetWorktree.path === 'string' ? args.targetWorktree : undefined;
+  // The server requires manual approval for a sibling worktree, even when
+  // global auto-commit is on. Codex's tool-start row carries workingDirectory;
+  // the server's synthetic row carries the resolved targetWorktree instead.
+  const requiresManualApproval = !!targetWorktree ||
+    (typeof args.workingDirectory === 'string' && args.workingDirectory.length > 0);
+  const autoCommitForProposal = !!host?.autoCommitEnabled && !requiresManualApproval;
   const repoLabel = useMemo(
     () => (repoPath ? repoPath.split('/').filter(Boolean).pop() : undefined),
     [repoPath]
@@ -580,10 +586,10 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   // this, toggling auto-commit off after a successful auto-commit would re-render
   // the widget into the pending interactive UI even though the commit happened.
   useEffect(() => {
-    if (host?.autoCommitEnabled && !isCommitting && !wasAutoCommitted) {
+    if (autoCommitForProposal && !isCommitting && !wasAutoCommitted) {
       setWasAutoCommitted(true);
     }
-  }, [host?.autoCommitEnabled, isCommitting, wasAutoCommitted]);
+  }, [autoCommitForProposal, isCommitting, wasAutoCommitted]);
 
   // Determine which result to show (tool result wins once available; local is only for pending UI)
   // Extra commits beyond the one `commitHash` names, and files that landed
@@ -925,7 +931,7 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   // flow handle the UI (shows "Committing..." then completed state).
   // wasAutoCommitted latches once we've shown the auto-commit success UI so
   // toggling auto-commit off afterwards doesn't revert the widget to "pending".
-  if ((host?.autoCommitEnabled || wasAutoCommitted) && !isCommitting) {
+  if (!requiresManualApproval && (autoCommitForProposal || wasAutoCommitted) && !isCommitting) {
     return (
       <div
         data-testid="git-commit-widget"
