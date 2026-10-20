@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Contract tests for CodexAppServerRawParser.
  *
@@ -43,6 +44,26 @@ function makeContext(overrides?: Partial<ParseContext>): ParseContext {
 }
 
 describe('CodexAppServerRawParser', () => {
+  it.each([
+    [{ summary: ['Checking the request.', 'Reviewing the files.'], content: ['Detailed reasoning.'] }, 'Checking the request.\n\nReviewing the files.'],
+    [{ summary: [], content: ['Checking the request.', 'Reviewing the files.'] }, 'Checking the request.\n\nReviewing the files.'],
+    [{ text: 'Legacy reasoning.' }, 'Legacy reasoning.'],
+    [{ summary: [], content: [] }, undefined],
+  ])('preserves completed reasoning in the thinking side-channel: %j', async (fields, thinking) => {
+    const parser = new CodexAppServerRawParser();
+    const msg = makeRawMessage({
+      content: envelope('item/completed', {
+        threadId: 't-1',
+        turnId: 'turn-1',
+        item: { id: 'reasoning-1', type: 'reasoning', ...fields },
+      }),
+    });
+    expect(await parser.parseMessage(msg, makeContext())).toEqual(
+      thinking ? [{ type: 'assistant_message', text: '', thinking, createdAt: msg.createdAt }] : [],
+    );
+    expect(await parser.parseMessage(msg, makeContext())).toEqual([]);
+  });
+
   it('parses item/completed agentMessage into an assistant_message descriptor', async () => {
     const parser = new CodexAppServerRawParser();
     const msg = makeRawMessage({

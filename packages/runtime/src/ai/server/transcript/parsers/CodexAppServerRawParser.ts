@@ -117,7 +117,8 @@ interface AppServerItem {
   aggregatedOutput?: string;
   exit_code?: number;
   exitCode?: number;
-  content?: Array<{ type: string; text?: string }>;
+  summary?: string[];
+  content?: Array<string | { type: string; text?: string }>;
   prompt?: string | null;
   senderThreadId?: string;
   receiverThreadIds?: string[];
@@ -296,7 +297,11 @@ export class CodexAppServerRawParser implements IRawMessageParser {
         break;
       }
       case 'reasoning': {
-        const text = item.text ?? '';
+        const summary = item.summary?.filter(part => part.trim()).join('\n\n');
+        const content = item.content
+          ?.filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+          .join('\n\n');
+        const text = summary || content || item.text || '';
         if (text) descriptors.push({ type: 'assistant_message', text: '', thinking: text, createdAt: msg.createdAt });
         break;
       }

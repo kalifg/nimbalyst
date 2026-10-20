@@ -129,6 +129,47 @@ describe('MessageSegment', () => {
     expect(screen.getByText('Hello world')).toBeDefined();
   });
 
+  it('renders parsed Codex reasoning in a collapsed disclosure', async () => {
+    const { CodexAppServerRawParser } = await import('../../../../ai/server/transcript/parsers/CodexAppServerRawParser');
+    const [descriptor] = await new CodexAppServerRawParser().parseMessage({
+      id: 1,
+      sessionId: 'thinking-test',
+      source: 'openai-codex',
+      direction: 'output',
+      createdAt: new Date(),
+      content: JSON.stringify({
+        method: 'item/completed',
+        params: { item: { id: 'reasoning-1', type: 'reasoning', summary: ['Checking the request.'], content: [] } },
+      }),
+    }, {
+      sessionId: 'thinking-test',
+      hasToolCall: () => false,
+      hasSubagent: () => false,
+      findByProviderToolCallId: async () => null,
+      findActiveToolCallByRawProviderId: async () => null,
+    });
+    expect(descriptor?.type).toBe('assistant_message');
+    if (descriptor?.type !== 'assistant_message') throw new Error('Missing reasoning message');
+    render(
+      <MessageSegment
+        message={makeMessage({ text: descriptor.text, thinking: descriptor.thinking })}
+        isUser={false}
+        showToolCalls={false}
+        showThinking={true}
+        expandedTools={new Set()}
+        onToggleToolExpand={() => {}}
+      />
+    );
+    const summary = screen.getByText('Thinking');
+    const disclosure = summary.closest('details')!;
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.textContent).toContain('Checking the request.');
+    fireEvent.click(summary.closest('summary')!);
+    expect(disclosure.open).toBe(true);
+    fireEvent.click(summary.closest('summary')!);
+    expect(disclosure.open).toBe(false);
+  });
+
   it('strips NIMBALYST_SYSTEM_MESSAGE from user messages', () => {
     const message = makeMessage({
       type: 'user_message',
