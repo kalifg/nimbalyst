@@ -1096,6 +1096,37 @@ describe('GitCommitConfirmationWidget', () => {
     GitCommitConfirmationWidget = mod.GitCommitConfirmationWidget;
   });
 
+  it.each([
+    { workingDirectory: '/sibling' },
+    { targetWorktree: { path: '/sibling', branch: 'feature' } },
+  ])('keeps sibling-worktree approval visible with auto-commit enabled: %j', async (target) => {
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const { noopInteractiveWidgetHost } = await import('../CustomToolWidgets/InteractiveWidgetHost');
+    const testStore = createStore();
+    const gitCommit = vi.fn().mockResolvedValue({ success: true, commitHash: 'abc1234' });
+    testStore.set(interactiveWidgetHostAtom('sibling-commit'), {
+      ...noopInteractiveWidgetHost,
+      autoCommitEnabled: true,
+      gitCommit,
+    });
+    const message = makeToolMessage('git_commit_proposal', {
+      commitMessage: 'fix: sibling change',
+      filesToStage: ['src/file.ts'],
+      ...target,
+    });
+    render(
+      <JotaiProvider store={testStore}>
+        <GitCommitConfirmationWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="sibling-commit" />
+      </JotaiProvider>
+    );
+
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('pending');
+    expect(screen.queryByText('Changes Committed')).toBeNull();
+    expect(gitCommit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('git-commit-confirm'));
+    await waitFor(() => expect(gitCommit).toHaveBeenCalledTimes(1));
+  });
+
   it('renders pending state with commit message and files', () => {
     const message = makeToolMessage('git_commit_proposal', {
       commitMessage: 'fix: resolve null check\n\nAdded guard clause',

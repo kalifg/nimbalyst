@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, nativeImage, nativeTheme, session, shell } from 'electron';
+import { handOffApprovedLocalBuild } from './services/localFixInstallQueue';
 import {
     parseTrackerDeepLink,
     type TrackerDeepLinkTarget,
@@ -1503,8 +1504,26 @@ BrowserWindow.prototype.focus = function(this: BrowserWindow) {
 };
 // --- END ACTIVATION DEBUGGING ---
 
+let localBuildInstallHandoff = false;
+
 // App ready handler
 app.whenReady().then(async () => {
+    try {
+        localBuildInstallHandoff = await handOffApprovedLocalBuild({
+            home: os.homedir(),
+            stateDirectory: path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'nimbalyst-update'),
+            packaged: app.isPackaged,
+            platform: process.platform,
+            executablePath: process.execPath,
+            pid: process.pid,
+        });
+        if (localBuildInstallHandoff) {
+            app.quit();
+            return;
+        }
+    } catch (error) {
+        console.error('[Local updates] Unable to hand off approved build; continuing startup', error);
+    }
     workspaceBackendLifecycle.observeModuleStarts();
     checkpoint('app-ready');
 
@@ -3297,6 +3316,7 @@ const shutdownForRestart = createRestartShutdown({
     },
 });
 app.on('before-quit', async (event) => {
+    if (localBuildInstallHandoff) return;
     if (migrationQuitDraining || migrationNeedsQuitDrain()) {
         event.preventDefault();
         if (!migrationQuitDraining) {
