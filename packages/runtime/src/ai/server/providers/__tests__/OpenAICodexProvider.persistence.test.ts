@@ -33,6 +33,62 @@ describe('OpenAICodexProvider persistence', () => {
     AgentMessagesRepository.clearStore();
   });
 
+  it('persists live reasoning summaries promptly, batches rapid deltas, and flushes before completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new OpenAICodexProvider({ apiKey: 'test-key' });
+      const rows: Array<{ method: string; params: any }> = [];
+      const capture = (_session: string, _source: string, _direction: string, content: string) => {
+        rows.push(JSON.parse(content));
+      };
+      vi.spyOn(provider as any, 'logAgentMessageNonBlocking').mockImplementation(capture as any);
+      vi.spyOn(provider as any, 'logAgentMessage').mockImplementation(async (...args: any[]) => capture(...args as [string, string, string, string]));
+      const receive = (method: string, params: Record<string, unknown>) => (provider as any).storeRawEventIfPresent({
+        type: 'raw_event', metadata: { transport: 'app-server', method, params: { threadId: 'thread', turnId: 'turn', ...params } },
+      }, 'live-session');
+
+      await receive('item/started', { item: { id: 'reason', type: 'reasoning' } });
+      expect(rows.map(row => row.method)).toEqual(['item/started']);
+      await receive('item/reasoning/summaryTextDelta', { itemId: 'reason', summaryIndex: 0, delta: 'First ' });
+      expect(rows.at(-1)?.params.delta).toBe('First ');
+      for (let index = 0; index < 100; index++) {
+        await receive('item/reasoning/summaryTextDelta', { itemId: 'reason', summaryIndex: 0, delta: 'a' });
+      }
+      expect(rows).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(rows).toHaveLength(3);
+      expect(rows.at(-1)?.params.delta).toBe('a'.repeat(100));
+      await receive('item/reasoning/summaryTextDelta', { itemId: 'reason', summaryIndex: 1, delta: 'Last.' });
+      await receive('item/completed', { item: { id: 'reason', type: 'reasoning', summary: ['First ' + 'a'.repeat(100), 'Last.'] } });
+      expect(rows.slice(-2).map(row => row.method)).toEqual(['item/reasoning/summaryTextDelta', 'item/completed']);
+      expect(rows.at(-2)?.params.delta).toBe('Last.');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes trailing summary tokens when the stream aborts without a completed item', async () => {
+    const protocol = {
+      platform: 'codex-app-server',
+      createSession: async () => ({ id: 'thread', platform: 'codex-app-server', raw: {} }),
+      async *sendMessage() {
+        for (const delta of ['First ', 'last.']) {
+          yield { type: 'raw_event', metadata: { transport: 'app-server', method: 'item/reasoning/summaryTextDelta',
+            params: { threadId: 'thread', turnId: 'turn', itemId: 'reason', summaryIndex: 0, delta } } };
+        }
+        throw new Error('Aborted');
+      },
+      cleanupSession: vi.fn(), abortSession: vi.fn(),
+    } as any;
+    const provider = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol });
+    await provider.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5' });
+    for await (const _chunk of provider.sendMessage('test', undefined, 'abort-thinking', [], process.cwd())) { /* drain */ }
+    const output = createdMessages.filter(row => row.direction === 'output');
+    expect(output.map(row => JSON.parse(row.content).params.delta).join('')).toBe('First last.');
+    expect((provider as any).reasoningSummaries.size).toBe(0);
+  });
+
   it('persists each raw_event output as an agent message row', async () => {
     const rawEvents = [
       { type: 'unknown.output', payload: { step: 1 } },

@@ -149,15 +149,17 @@ export const MessageSegment: React.FC<MessageSegmentProps> = ({
     if (isUser) return null;
     if (!showThinking) return null;
     const thinking = (message as TranscriptViewMessage).thinking;
-    if (!thinking || !thinking.trim()) return null;
+    if (typeof thinking !== 'string') return null;
     return (
       <details className="rich-transcript-thinking rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)]">
-        <summary className="flex items-center gap-1.5 px-2 py-1 text-xs text-[var(--nim-text-muted)] cursor-pointer select-none">
-          <MaterialSymbol icon="psychology" size={14} />
-          <span>Thinking</span>
+        <summary className="px-2 py-1 text-xs text-[var(--nim-text-muted)] cursor-pointer select-none">
+          <span className="inline-flex items-center gap-1.5 align-middle">
+            <MaterialSymbol icon="psychology" size={14} />
+            <span>Thinking</span>
+          </span>
         </summary>
         <div className="px-2 pb-2 pt-1 text-xs text-[var(--nim-text-muted)] whitespace-pre-wrap">
-          {thinking}
+          {thinking.trim() || 'No reasoning summary received yet.'}
         </div>
       </details>
     );

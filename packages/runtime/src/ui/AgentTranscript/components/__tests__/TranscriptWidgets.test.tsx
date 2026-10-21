@@ -40,6 +40,17 @@ vi.mock('posthog-js/react', () => ({
   usePostHog: () => ({ capture: vi.fn() }),
 }));
 
+vi.mock('virtua', async () => {
+  const ReactModule = await import('react');
+  return { VList: ReactModule.forwardRef(({ children }: { children: React.ReactNode }, ref) => {
+    ReactModule.useImperativeHandle(ref, () => ({
+      cache: undefined, scrollOffset: 0, scrollSize: 300, viewportSize: 100,
+      findItemIndex: () => 0, scrollToIndex: vi.fn(), scrollBy: vi.fn(),
+    }));
+    return <div>{ReactModule.Children.toArray(children)}</div>;
+  }) };
+});
+
 // ============================================================================
 // Type Helpers (mirrors internal types from widgets for test clarity)
 // ============================================================================
@@ -168,6 +179,53 @@ describe('MessageSegment', () => {
     expect(disclosure.open).toBe(true);
     fireEvent.click(summary.closest('summary')!);
     expect(disclosure.open).toBe(false);
+  });
+
+  it('lets the user expand live Codex thinking and keeps it open through updates and completion', async () => {
+    vi.stubGlobal('CSS', { highlights: { delete: vi.fn(), set: vi.fn() } });
+    const { TranscriptRuntime } = await import('../../../../ai/server/transcript/TranscriptRuntime');
+    const { RichTranscriptView } = await import('../RichTranscriptView');
+    const rawMessages: import('../../../../ai/server/transcript/TranscriptTransformer').RawMessage[] = [];
+    const runtime = new TranscriptRuntime({
+      getMessages: async (sessionId, afterId = 0) => rawMessages.filter(row => row.sessionId === sessionId && row.id > afterId),
+    });
+    const receive = async (method: string, params: Record<string, unknown>) => {
+      rawMessages.push({
+        id: rawMessages.length + 1, sessionId: 'live-thinking', source: 'openai-codex', direction: 'output',
+        metadata: { transport: 'app-server' },
+        createdAt: new Date(), content: JSON.stringify({ method, params: { threadId: 'thread', turnId: 'turn', ...params } }),
+      });
+      return runtime.getViewMessages('live-thinking', 'openai-codex');
+    };
+    const user = makeMessage({ id: 0, type: 'user_message', text: 'Check the files.' });
+    const view = (messages: TranscriptViewMessage[]) => <RichTranscriptView
+      sessionId="live-thinking" sessionStatus="running" isProcessing={true}
+      messages={[user, ...messages]} provider="openai-codex" persistScrollState={false} />;
+    const started = await receive('item/started', { item: { id: 'reason', type: 'reasoning', summary: [], content: [] } });
+    const { rerender } = render(view(started));
+    const disclosure = screen.getByText('Thinking').closest('details')!;
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(disclosure.querySelector('summary')!);
+    expect(disclosure.open).toBe(true);
+
+    rerender(view(await receive('item/reasoning/summaryTextDelta', { itemId: 'reason', summaryIndex: 0, delta: 'Checking ' })));
+    expect(disclosure.textContent).toContain('Checking');
+    rerender(view(await receive('item/reasoning/summaryTextDelta', { itemId: 'reason', summaryIndex: 0, delta: 'files.' })));
+    expect(disclosure.textContent).toContain('Checking files.');
+    expect(disclosure.open).toBe(true);
+    // Commentary can arrive before the final reasoning snapshot.
+    await receive('item/completed', { item: { id: 'comment', type: 'agentMessage', text: 'An update.' } });
+    const completed = await receive('item/completed', { item: { id: 'reason', type: 'reasoning', summary: ['Checking files.'], content: [] } });
+    rerender(view(completed));
+    expect(screen.getAllByText('Thinking')).toHaveLength(1);
+    expect(screen.getByText('Thinking').closest('details')).toBe(disclosure);
+    expect(disclosure.open).toBe(true);
+    expect(disclosure.textContent?.match(/Checking files\./g)).toHaveLength(1);
+    expect(completed).toHaveLength(2);
+    // Reopening a transcript rebuilds from the log with one block, too.
+    await runtime.forceReparseSession('live-thinking', 'openai-codex');
+    expect((await runtime.getViewMessages('live-thinking', 'openai-codex')).map(message => message.thinking))
+      .toEqual(['Checking files.', undefined]);
   });
 
   it('strips NIMBALYST_SYSTEM_MESSAGE from user messages', () => {

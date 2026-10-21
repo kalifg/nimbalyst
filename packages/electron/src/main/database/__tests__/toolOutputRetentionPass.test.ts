@@ -419,7 +419,7 @@ describe('raw message prune lane', () => {
     codexItemCompleted(db, 'msg_1');
     const started = insert(db, {
       source: 'openai-codex', kind: 'meta',
-      content: JSON.stringify({ method: 'item/started', params: { item: { type: 'reasoning' } } }),
+      content: JSON.stringify({ method: 'item/started', params: { item: { type: 'commandExecution' } } }),
     });
 
     const result = runPrune(db);
@@ -448,6 +448,14 @@ describe('raw message prune lane', () => {
       insert(db, {
         source: 'openai-codex', kind: 'meta',
         content: JSON.stringify({ method: 'item/started', params: { item: { type: 'mcpToolCall' } } }),
+      }),
+      insert(db, {
+        source: 'openai-codex', kind: 'meta',
+        content: JSON.stringify({ method: 'item/started', params: { turnId: 'turn', item: { type: 'reasoning', id: 'reason' } } }),
+      }),
+      insert(db, {
+        source: 'openai-codex', kind: 'meta',
+        content: JSON.stringify({ method: 'item/reasoning/summaryTextDelta', params: { turnId: 'turn', itemId: 'reason', delta: 'Checking.' } }),
       }),
     ];
 

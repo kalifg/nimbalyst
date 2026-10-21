@@ -59,7 +59,8 @@ describe('CodexAppServerRawParser', () => {
       }),
     });
     expect(await parser.parseMessage(msg, makeContext())).toEqual(
-      thinking ? [{ type: 'assistant_message', text: '', thinking, createdAt: msg.createdAt }] : [],
+      thinking ? [{ type: 'assistant_message', text: '', thinking,
+        thinkingStream: { id: 'codex-reasoning|["t-1","turn-1","reasoning-1"]' }, createdAt: msg.createdAt }] : [],
     );
     expect(await parser.parseMessage(msg, makeContext())).toEqual([]);
   });

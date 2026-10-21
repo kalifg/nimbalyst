@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- Codex thinking appears in a collapsed section that can be expanded.
+- Codex thinking can be expanded while reasoning summaries stream.
 
 ### Removed
 <!-- Removed features go here -->

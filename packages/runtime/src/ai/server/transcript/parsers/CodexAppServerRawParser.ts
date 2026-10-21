@@ -48,8 +48,8 @@ const NON_GENERIC_TOOL_ITEM_TYPES = new Set([
  * the same item id plus the actual content.
  *
  * This is the exact complement of what `parseItemStarted` handles: it emits a
- * `tool_call_started` only for `mcpToolCall`, `collabAgentToolCall`, and
- * generic tool-like items. Those three MUST keep persisting `item/started` --
+ * a thinking message for reasoning, and `tool_call_started` for `mcpToolCall`,
+ * `collabAgentToolCall`, and generic tool-like items. These MUST keep persisting `item/started` --
  * MCP tools that block on the user (commit proposal, AskUserQuestion) render
  * their widget off that event, and `item/completed` does not fire until after
  * the user has clicked through. Dropping it strands them on "Thinking...".
@@ -61,7 +61,6 @@ const NON_GENERIC_TOOL_ITEM_TYPES = new Set([
 const ITEM_STARTED_NON_RENDERING_TYPES = new Set([
   'userMessage',
   'agentMessage',
-  'reasoning',
   'todoList',
   'todo_list',
   'error',
@@ -82,6 +81,9 @@ interface AppServerEnvelope {
   params?: {
     threadId?: string;
     turnId?: string;
+    itemId?: string;
+    delta?: string;
+    summaryIndex?: number;
     item?: AppServerItem;
     usage?: AppServerUsage;
     turn?: { id?: string; status?: string; error?: { message?: string } };
@@ -200,13 +202,24 @@ export class CodexAppServerRawParser implements IRawMessageParser {
       case 'item/started': {
         const item = params.item;
         if (!item || typeof item !== 'object') break;
-        descriptors.push(...await this.parseItemStarted(msg, item, context));
+        descriptors.push(...await this.parseItemStarted(msg, item, context, params));
         break;
       }
       case 'item/completed': {
         const item = params.item;
         if (!item || typeof item !== 'object') break;
-        descriptors.push(...await this.parseItemCompleted(msg, item, context));
+        descriptors.push(...await this.parseItemCompleted(msg, item, context, params));
+        break;
+      }
+      case 'item/reasoning/summaryTextDelta': {
+        const index = params.summaryIndex ?? 0;
+        if (params.turnId && params.itemId && typeof params.delta === 'string' && params.delta && Number.isSafeInteger(index) && index >= 0) {
+          descriptors.push({
+            type: 'assistant_message', text: '', thinking: params.delta,
+            thinkingStream: { id: this.thinkingId(params, params.itemId), summaryIndex: index },
+            createdAt: msg.createdAt,
+          });
+        }
         break;
       }
       case 'turn/completed': {
@@ -253,7 +266,12 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     msg: RawMessage,
     item: AppServerItem,
     context: ParseContext,
+    params: NonNullable<AppServerEnvelope['params']>,
   ): Promise<CanonicalEventDescriptor[]> {
+    if (item.type === 'reasoning' && item.id && params.turnId) {
+      return [{ type: 'assistant_message', text: '', thinking: '',
+        thinkingStream: { id: this.thinkingId(params, item.id) }, createdAt: msg.createdAt }];
+    }
     if (item.type === 'mcpToolCall') {
       if (!item.id || !item.server || !item.tool) return [];
       const rawItemId = item.id;
@@ -288,6 +306,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     msg: RawMessage,
     item: AppServerItem,
     context: ParseContext,
+    params: NonNullable<AppServerEnvelope['params']>,
   ): Promise<CanonicalEventDescriptor[]> {
     const descriptors: CanonicalEventDescriptor[] = [];
     switch (item.type) {
@@ -302,7 +321,13 @@ export class CodexAppServerRawParser implements IRawMessageParser {
           ?.filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
           .join('\n\n');
         const text = summary || content || item.text || '';
-        if (text) descriptors.push({ type: 'assistant_message', text: '', thinking: text, createdAt: msg.createdAt });
+        // Imported historical rollouts have no live turn id; keep their
+        // completed-only representation without inventing a shared identity.
+        const id = item.id && params.turnId ? this.thinkingId(params, item.id) : undefined;
+        if (text || (id && await context.findByProviderToolCallId(id))) {
+          descriptors.push({ type: 'assistant_message', text: '', thinking: text,
+            ...(id ? { thinkingStream: { id } } : {}), createdAt: msg.createdAt });
+        }
         break;
       }
       case 'fileChange': {
@@ -334,6 +359,10 @@ export class CodexAppServerRawParser implements IRawMessageParser {
       }
     }
     return descriptors;
+  }
+
+  private thinkingId(params: NonNullable<AppServerEnvelope['params']>, itemId: string): string {
+    return `codex-reasoning|${JSON.stringify([params.threadId ?? '', params.turnId ?? '', itemId])}`;
   }
 
   private isDuplicateNotification(method: string, params: AppServerEnvelope['params']): boolean {
