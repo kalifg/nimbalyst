@@ -107,6 +107,7 @@ interface WorkstreamGroupProps {
   sessions: SessionItem[];
   sortBy?: 'updated' | 'created'; // Which field to sort child sessions by
   activeSessionId: string | null;
+  selectedSessionIds?: ReadonlySet<string>;
   onSessionSelect: (sessionId: string, e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
   onChildSessionSelect?: (childSessionId: string, parentId: string, parentType: 'workstream' | 'worktree') => void;
   onSessionDelete?: (sessionId: string) => void;
@@ -156,6 +157,7 @@ export const WorkstreamGroup: React.FC<WorkstreamGroupProps> = ({
   sessions,
   sortBy = 'updated',
   activeSessionId,
+  selectedSessionIds,
   onSessionSelect,
   onChildSessionSelect,
   onSessionDelete,
@@ -560,7 +562,7 @@ export const WorkstreamGroup: React.FC<WorkstreamGroupProps> = ({
 
   if (['workstream'].includes(type)) {
     const root = registry.get(id) ?? { id, title, provider: provider || 'claude-code', isPinned: isPinned ?? false, isArchived: isArchived ?? false, childCount: childCount ?? 0, sessionType: 'workstream' as const, workspaceId: projectPath || '', createdAt: 0, updatedAt: 0, messageCount: 0, parentSessionId: null, worktreeId: null, uncommittedCount: 0 };
-    return <SessionTree root={root} sessions={sessions} activeSessionId={activeSessionId} projectPath={projectPath}
+    return <SessionTree root={root} sessions={sessions} activeSessionId={activeSessionId} selectedSessionIds={selectedSessionIds} projectPath={projectPath}
       onSessionSelect={onSessionSelect} onSessionDelete={onSessionDelete} onSessionArchive={onSessionArchive}
       onSessionUnarchive={onSessionUnarchive} onSessionPinToggle={onSessionPinToggle}
       onSessionRename={onSessionRename} onSessionBranch={onSessionBranch} />;
@@ -739,7 +741,7 @@ export const WorkstreamGroup: React.FC<WorkstreamGroupProps> = ({
       {/* Sessions List */}
       {isExpanded && (
         <div className="workstream-group-sessions pt-1 pb-1 pl-4 animate-[workstreamSlideDown_0.2s_ease-out]">
-          <SessionTree sessions={sessions} activeSessionId={activeSessionId} projectPath={projectPath}
+          <SessionTree sessions={sessions} activeSessionId={activeSessionId} selectedSessionIds={selectedSessionIds} projectPath={projectPath}
             onSessionSelect={onSessionSelect} onSessionDelete={onSessionDelete} onSessionArchive={onSessionArchive}
             onSessionUnarchive={onSessionUnarchive} onSessionPinToggle={onSessionPinToggle}
             onSessionRename={onSessionRename} onSessionBranch={onSessionBranch} />
