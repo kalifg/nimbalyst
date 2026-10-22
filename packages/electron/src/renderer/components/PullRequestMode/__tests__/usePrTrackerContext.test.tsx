@@ -46,3 +46,58 @@ it('never exposes the previous PR worktree session while the new lookup is pendi
   await act(async () => { resolveLookup([]); });
   expect(view.result.current.sessions).toEqual([]);
 });
+
+it('resolves cross-project tracker items and sessions linked to the PR', async () => {
+  vi.stubGlobal('electronAPI', {
+    invoke: vi.fn().mockImplementation((channel: string) => {
+      if (channel === 'worktree:list') {
+        return Promise.resolve([]);
+      }
+      if (channel === 'pr:get-cross-project-context') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            referencingItems: [
+              {
+                id: 'cross-task-1',
+                primaryType: 'task',
+                typeTags: ['task'],
+                issueKey: 'WEB-42',
+                archived: false,
+                fields: { title: 'Cross-project frontend task', status: 'in-progress' },
+                system: {
+                  workspace: '/other/chess-web',
+                  updatedAt: '2026-10-22T12:00:00.000Z',
+                  linkedPullRequests: [{ remote: 'owner/repo', number: 10 }],
+                },
+              },
+            ],
+            linkableItems: [],
+            linkedSessions: [
+              {
+                id: 'cross-session-1',
+                title: 'Chess web coordination session',
+                provider: 'claude-code',
+                workspaceId: '/other/chess-web',
+                createdAt: 10,
+                updatedAt: 20,
+              },
+            ],
+            linkableSessions: [],
+          },
+        });
+      }
+      return Promise.resolve(undefined);
+    }),
+  });
+
+  const view = renderHook(() => usePrTrackerContext('/workspace/chess-api', 'owner/repo', 10));
+
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+  expect(view.result.current.items.map((item) => item.id)).toEqual(['cross-task-1']);
+  expect(view.result.current.primary?.issueKey).toBe('WEB-42');
+  expect(view.result.current.sessions.map((s) => s.id)).toEqual(['cross-session-1']);
+});

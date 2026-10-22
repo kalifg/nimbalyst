@@ -42,15 +42,12 @@ export const TrackerPanel: React.FC<TrackerPanelProps> = React.memo(({
 
   const linkedItemIds = useMemo(() => {
     const ids = new Set<string>();
-    // Include parent workstream's linked items
     const parentMeta = sessionRegistry.get(workstreamId);
-    // console.log('[TrackerPanel] workstreamId:', workstreamId, 'parentMeta linked:', parentMeta?.linkedTrackerItemIds, 'childSessions:', workstreamSessions.length);
     if (parentMeta?.linkedTrackerItemIds) {
       for (const id of parentMeta.linkedTrackerItemIds) {
         if (!id.startsWith('file:')) ids.add(id);
       }
     }
-    // Include all child sessions' linked items
     for (const sessionId of workstreamSessions) {
       const meta = sessionRegistry.get(sessionId);
       if (meta?.linkedTrackerItemIds) {
@@ -62,22 +59,40 @@ export const TrackerPanel: React.FC<TrackerPanelProps> = React.memo(({
     return Array.from(ids);
   }, [sessionRegistry, workstreamId, workstreamSessions]);
 
+  const linkedPullRequests = useMemo(() => {
+    const prs = new Map<string, { remote: string; number: number; url?: string }>();
+    const collect = (list?: Array<{ remote: string; number: number; url?: string }>) => {
+      if (!Array.isArray(list)) return;
+      for (const pr of list) {
+        if (!pr?.remote || !pr?.number) continue;
+        const remote = pr.remote.toLowerCase();
+        const key = `${remote}#${pr.number}`;
+        if (!prs.has(key)) {
+          prs.set(key, { remote, number: pr.number, url: pr.url });
+        }
+      }
+    };
+    const parentMeta = sessionRegistry.get(workstreamId);
+    collect(parentMeta?.linkedPullRequests);
+    for (const sessionId of workstreamSessions) {
+      collect(sessionRegistry.get(sessionId)?.linkedPullRequests);
+    }
+    return Array.from(prs.values());
+  }, [sessionRegistry, workstreamId, workstreamSessions]);
+
+  const prRemote = useAtomValue(prRemoteAtom);
+
   const handleToggle = useCallback(() => {
     toggleCollapsed();
   }, [toggleCollapsed]);
 
   const handleNavigate = useCallback((itemId: string) => {
-    // Dispatch the platform-neutral navigation intent. The host (App) routes
-    // it: in Agent Mode it opens the tracker as a workstream resource tab; in
-    // other modes it falls back to Tracker Mode. This keeps TrackerPanel from
-    // owning a Tracker-Mode-only navigation path.
     window.dispatchEvent(
       new CustomEvent('nimbalyst:navigate-tracker-item', { detail: { itemId } })
     );
   }, []);
 
-  // Don't render if no linked tracker items
-  if (linkedItemIds.length === 0) {
+  if (linkedItemIds.length === 0 && linkedPullRequests.length === 0) {
     return null;
   }
 
@@ -103,7 +118,7 @@ export const TrackerPanel: React.FC<TrackerPanelProps> = React.memo(({
           Trackers
         </span>
         <span className="tracker-panel-count ml-auto text-[11px] text-[var(--nim-text-muted)] font-mono">
-          {linkedItemIds.length}
+          {linkedItemIds.length + linkedPullRequests.length}
         </span>
       </button>
 
@@ -118,6 +133,31 @@ export const TrackerPanel: React.FC<TrackerPanelProps> = React.memo(({
                 onNavigate={handleNavigate}
               />
             ))}
+            {linkedPullRequests.map((pr) => {
+              const isSameRepo = Boolean(
+                prRemote && prRemote.remote.toLowerCase() === pr.remote,
+              );
+              const label = isSameRepo ? `PR #${pr.number}` : `${pr.remote}#${pr.number}`;
+              return (
+                <button
+                  key={`pr:${pr.remote}#${pr.number}`}
+                  type="button"
+                  data-testid="tracker-panel-pr-row"
+                  onClick={() => navigateToPullRequest(pr.remote, pr.number)}
+                  className="tracker-item-row w-full flex items-center gap-2 px-2 py-1.5 rounded bg-transparent border-none cursor-pointer text-left hover:bg-[var(--nim-bg-hover)] transition-colors"
+                  title={`Open ${pr.remote}#${pr.number}`}
+                >
+                  <MaterialSymbol
+                    icon="merge"
+                    size={14}
+                    className="shrink-0 text-[var(--nim-text-muted)]"
+                  />
+                  <span className="flex-1 text-xs font-mono text-[var(--nim-text)] truncate">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -169,11 +209,17 @@ const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNa
     onNavigate(itemId);
   }, [localItem, onNavigate, itemId, remoteWorkspacePath]);
 
-  // PR jump when the item references a PR on the workspace's GitHub remote.
+  // PR jump when the item references a PR (same-repo or cross-project).
   const prReference = useMemo(() => {
-    if (!item || !prRemote) return null;
-    const wanted = prRemote.remote.toLowerCase();
-    return getRecordPrReferences(item).find((ref) => ref.remote === wanted) ?? null;
+    if (!item) return null;
+    const refs = getRecordPrReferences(item);
+    if (refs.length === 0) return null;
+    if (prRemote) {
+      const wanted = prRemote.remote.toLowerCase();
+      const sameRepo = refs.find((ref) => ref.remote === wanted);
+      if (sameRepo) return sameRepo;
+    }
+    return refs[0] ?? null;
   }, [item, prRemote]);
 
   if (!item) return null;

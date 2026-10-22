@@ -1287,6 +1287,9 @@ export async function registerSessionHandlers() {
                         phase: metadata.phase || undefined,
                         tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
                         linkedTrackerItemIds: linkedIds.length > 0 ? linkedIds : undefined,
+                        linkedPullRequests: Array.isArray(metadata.linkedPullRequests)
+                            ? metadata.linkedPullRequests
+                            : undefined,
                     };
 
                     if (isLinked) {

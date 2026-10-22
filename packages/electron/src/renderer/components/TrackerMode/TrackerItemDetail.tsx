@@ -339,14 +339,22 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
     return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   }, [item, sessionRegistry, crossProjectLinkedSessions]);
 
-  // PR reference on the workspace's detected GitHub remote → "Open PR view"
-  // jump. Reference-based (url-field match or explicit link), any item type.
+  // PR references on this tracker item (same-repo or cross-project).
   const prRemote = useAtomValue(prRemoteAtom);
+  const prReferences = useMemo(() => (item ? getRecordPrReferences(item) : []), [item]);
   const prReference = useMemo(() => {
-    if (!item || !prRemote || prRemote.workspacePath !== workspacePath) return null;
-    const wanted = prRemote.remote.toLowerCase();
-    return getRecordPrReferences(item).find((ref) => ref.remote === wanted) ?? null;
-  }, [item, prRemote, workspacePath]);
+    if (!item || prReferences.length === 0) return null;
+    if (prRemote && prRemote.workspacePath === workspacePath) {
+      const wanted = prRemote.remote.toLowerCase();
+      const sameRepo = prReferences.find((ref) => ref.remote === wanted);
+      if (sameRepo) return sameRepo;
+    }
+    return prReferences[0] ?? null;
+  }, [item, prReferences, prRemote, workspacePath]);
+  const [isLinkingPr, setIsLinkingPr] = useState(false);
+  const [prLinkInput, setPrLinkInput] = useState('');
+  const [prLinkBusy, setPrLinkBusy] = useState(false);
+  const [prLinkError, setPrLinkError] = useState<string | null>(null);
   const linkedSessionIds = useMemo(() => new Set(linkedSessions.map((session) => session.id)), [linkedSessions]);
   const canLinkExistingSession = Boolean(item && workspacePath);
   const [isLinkingExistingSession, setIsLinkingExistingSession] = useState(false);
@@ -610,6 +618,70 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
     }
   }, [item, refreshSessionList, loadCrossProjectSessions]);
 
+  const handleLinkPr = useCallback(async () => {
+    if (!item || !workspacePath || !prLinkInput.trim() || prLinkBusy) return;
+    setPrLinkError(null);
+    const trimmed = prLinkInput.trim();
+    const urlMatch = /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/i.exec(trimmed);
+    const repoMatch = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\/pull\/)(\d+)$/.exec(trimmed);
+    const numMatch = /^#?(\d+)$/.exec(trimmed);
+
+    let remote = '';
+    let prNumber = 0;
+    if (urlMatch) {
+      remote = urlMatch[1].toLowerCase();
+      prNumber = Number(urlMatch[2]);
+    } else if (repoMatch) {
+      remote = repoMatch[1].toLowerCase();
+      prNumber = Number(repoMatch[2]);
+    } else if (numMatch && prRemote?.remote) {
+      remote = prRemote.remote.toLowerCase();
+      prNumber = Number(numMatch[1]);
+    }
+
+    if (!remote || !Number.isInteger(prNumber) || prNumber <= 0) {
+      setPrLinkError('Enter owner/repo#123, a GitHub PR URL, or #123.');
+      return;
+    }
+
+    setPrLinkBusy(true);
+    try {
+      const res = await window.electronAPI.invoke('pr:link-tracker-item', {
+        workspacePath,
+        itemId: item.id,
+        remote,
+        number: prNumber,
+        url: `https://github.com/${remote}/pull/${prNumber}`,
+      });
+      if (!res?.success) {
+        throw new Error(res?.error || 'Failed to link pull request');
+      }
+      setPrLinkInput('');
+      setIsLinkingPr(false);
+    } catch (err) {
+      setPrLinkError(err instanceof Error ? err.message : 'Failed to link pull request');
+    } finally {
+      setPrLinkBusy(false);
+    }
+  }, [item, workspacePath, prLinkInput, prLinkBusy, prRemote]);
+
+  const handleUnlinkPr = useCallback(
+    async (remote: string, prNumber: number) => {
+      if (!item || !workspacePath) return;
+      try {
+        await window.electronAPI.invoke('pr:unlink-tracker-item', {
+          workspacePath,
+          itemId: item.id,
+          remote,
+          number: prNumber,
+        });
+      } catch (err) {
+        console.error('[TrackerItemDetail] Failed to unlink PR:', err);
+      }
+    },
+    [item, workspacePath],
+  );
+
   /**
    * Tags are the one field that stays an always-open row: they're edited far
    * more often than they're read, so a chip that has to be opened first would
@@ -859,11 +931,17 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
             <button
               className="flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium text-nim-muted hover:bg-nim-tertiary"
               onClick={() => navigateToPullRequest(prReference.remote, prReference.number)}
-              title={`Open #${prReference.number} in the PRs view`}
+              title={`Open ${prReference.remote}#${prReference.number} in the PRs view`}
               data-testid="tracker-open-pr-view"
             >
               <MaterialSymbol icon="merge" size={16} />
-              <span>PR #{prReference.number}</span>
+              <span>
+                {prRemote &&
+                prRemote.workspacePath === workspacePath &&
+                prRemote.remote.toLowerCase() === prReference.remote
+                  ? `PR #${prReference.number}`
+                  : `${prReference.remote}#${prReference.number}`}
+              </span>
             </button>
           )}
           {/*
@@ -1126,6 +1204,104 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
               </div>
             ) : (
               <p className="text-[11px] text-nim-faint m-0">No linked sessions</p>
+            )}
+          </div>
+        )}
+
+        {/* Linked Pull Requests (same-repo or cross-project) */}
+        {(prReferences.length > 0 || editable || isLinkingPr) && workspacePath && (
+          <div className="tracker-prs-section pt-1 border-t border-nim" data-testid="tracker-prs-section">
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-medium text-nim-muted uppercase tracking-[0.5px]">
+                Pull Requests{prReferences.length > 0 ? ` (${prReferences.length})` : ''}
+              </label>
+              {editable && (
+                <button
+                  type="button"
+                  data-testid="tracker-link-pr-btn"
+                  className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded text-nim-muted hover:text-nim hover:bg-nim-tertiary transition-colors"
+                  onClick={() => {
+                    setPrLinkError(null);
+                    setIsLinkingPr((prev) => !prev);
+                  }}
+                  title="Link a GitHub pull request (from this or another repository)"
+                >
+                  <MaterialSymbol icon="add_link" size={14} />
+                  {isLinkingPr ? 'Cancel' : 'Link PR'}
+                </button>
+              )}
+            </div>
+            {isLinkingPr && (
+              <div className="tracker-pr-linker mb-2 rounded border border-nim bg-nim-tertiary p-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    className="flex-1 rounded border border-nim bg-nim px-2 py-1 text-xs text-nim outline-none focus:border-nim-focus"
+                    type="text"
+                    value={prLinkInput}
+                    onChange={(e) => setPrLinkInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleLinkPr();
+                      }
+                    }}
+                    placeholder="owner/repo#123 or GitHub PR URL"
+                    data-testid="tracker-link-pr-input"
+                  />
+                  <button
+                    type="button"
+                    disabled={prLinkBusy || !prLinkInput.trim()}
+                    onClick={() => void handleLinkPr()}
+                    data-testid="tracker-link-pr-submit"
+                    className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--nim-primary)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    {prLinkBusy ? 'Linking...' : 'Link'}
+                  </button>
+                </div>
+                {prLinkError && (
+                  <p className="mt-1.5 mb-0 text-[11px] text-nim-error">{prLinkError}</p>
+                )}
+              </div>
+            )}
+            {prReferences.length > 0 ? (
+              <div className="space-y-1">
+                {prReferences.map((pr) => {
+                  const isSameRepo = Boolean(
+                    prRemote &&
+                      prRemote.workspacePath === workspacePath &&
+                      prRemote.remote.toLowerCase() === pr.remote,
+                  );
+                  const label = isSameRepo ? `PR #${pr.number}` : `${pr.remote}#${pr.number}`;
+                  return (
+                    <div
+                      key={`${pr.remote}#${pr.number}`}
+                      className="flex items-center gap-2 px-2 py-1 rounded hover:bg-nim-tertiary transition-colors group"
+                    >
+                      <button
+                        type="button"
+                        className="flex-1 flex items-center gap-1.5 text-left text-xs text-nim bg-transparent border-none p-0 cursor-pointer"
+                        onClick={() => navigateToPullRequest(pr.remote, pr.number)}
+                        title={`Open ${pr.remote}#${pr.number}`}
+                      >
+                        <MaterialSymbol icon="merge" size={14} className="text-nim-muted shrink-0" />
+                        <span className="font-mono truncate">{label}</span>
+                      </button>
+                      {editable && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUnlinkPr(pr.remote, pr.number)}
+                          className="p-0.5 rounded text-nim-faint hover:text-nim opacity-0 group-hover:opacity-100 transition-opacity"
+                          title={`Unlink ${label}`}
+                        >
+                          <MaterialSymbol icon="close" size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-nim-faint m-0">No linked pull requests</p>
             )}
           </div>
         )}

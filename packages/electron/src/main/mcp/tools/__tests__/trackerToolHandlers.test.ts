@@ -220,6 +220,8 @@ import {
   handleWorkRadar,
   handleTrackerUnlinkSession,
   handleTrackerUpdate,
+  normalizePullRequestReferences,
+  parsePullRequestReference,
   readLinkedTrackerItemIds,
   removeBidirectionalLink,
   rowToTrackerItem,
@@ -2335,6 +2337,165 @@ describe('handleTrackerLinkSession', () => {
     expect(updateSessionCall?.[1]?.[0]).toContain(publicId);
     const payload = JSON.parse(result.content[0].text!);
     expect(payload.structured.trackerId).toBe(publicId);
+  });
+
+  it('parses pull request references across formats and links a session directly to a PR across projects', async () => {
+    expect(parsePullRequestReference('ChessCom/chess-backend#42')).toEqual({
+      remote: 'chesscom/chess-backend',
+      number: 42,
+      url: 'https://github.com/chesscom/chess-backend/pull/42',
+    });
+    expect(
+      parsePullRequestReference('https://github.com/ChessCom/chess-web/pull/108/files'),
+    ).toEqual({
+      remote: 'chesscom/chess-web',
+      number: 108,
+      url: 'https://github.com/chesscom/chess-web/pull/108',
+    });
+    expect(parsePullRequestReference('#99', 'ChessCom/chess-api')).toEqual({
+      remote: 'chesscom/chess-api',
+      number: 99,
+      url: 'https://github.com/chesscom/chess-api/pull/99',
+    });
+    expect(
+      normalizePullRequestReferences([
+        'ChessCom/chess-backend#42',
+        'https://github.com/chesscom/chess-backend/pull/42',
+        { remote: 'ChessCom/chess-web', number: 108 },
+      ]),
+    ).toHaveLength(2);
+
+    mockQuery
+      // linkPullRequestToSession: SELECT metadata FROM ai_sessions
+      .mockResolvedValueOnce({ rows: [{ metadata: {} }] })
+      // linkPullRequestToSession: UPDATE ai_sessions
+      .mockResolvedValueOnce({ rows: [] })
+      // post-link SELECT metadata FROM ai_sessions
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            metadata: {
+              linkedPullRequests: [
+                {
+                  remote: 'chesscom/chess-backend',
+                  number: 42,
+                  url: 'https://github.com/chesscom/chess-backend/pull/42',
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    const result = await handleTrackerLinkSession(
+      { pullRequest: 'ChessCom/chess-backend#42' },
+      'session_ambient',
+      '/tmp/ws',
+    );
+
+    expect(result.isError).toBe(false);
+    const payload = JSON.parse(result.content[0].text!);
+    expect(payload.structured.action).toBe('linked');
+    expect(payload.structured.sessionId).toBe('session_ambient');
+    expect(payload.structured.pullRequest).toEqual({
+      remote: 'chesscom/chess-backend',
+      number: 42,
+      url: 'https://github.com/chesscom/chess-backend/pull/42',
+    });
+  });
+
+  it('links a session, tracker item, and pull request together when both trackerId and pullRequest are passed', async () => {
+    const trackerRow = makeRow({ id: 'task_target', workspace: '/tmp/ws' });
+    mockQuery
+      // resolveTrackerRowByReference
+      .mockResolvedValueOnce({ rows: [trackerRow] })
+      // createBidirectionalLink: SELECT tracker_items
+      .mockResolvedValueOnce({ rows: [{ workspace: '/tmp/ws', type: 'task', sync_status: 'local', data: {} }] })
+      // createBidirectionalLink: UPDATE tracker_items
+      .mockResolvedValueOnce({ rows: [] })
+      // createBidirectionalLink: SELECT ai_sessions
+      .mockResolvedValueOnce({ rows: [{ metadata: {} }] })
+      // createBidirectionalLink: UPDATE ai_sessions
+      .mockResolvedValueOnce({ rows: [] })
+      // linkPullRequestToTrackerItem: SELECT data FROM tracker_items
+      .mockResolvedValueOnce({ rows: [{ data: { linkedSessions: ['session_ambient'] } }] })
+      // linkPullRequestToTrackerItem: UPDATE tracker_items
+      .mockResolvedValueOnce({ rows: [] })
+      // linkPullRequestToSession: SELECT metadata FROM ai_sessions
+      .mockResolvedValueOnce({ rows: [{ metadata: { linkedTrackerItemIds: ['task_target'] } }] })
+      // linkPullRequestToSession: UPDATE ai_sessions
+      .mockResolvedValueOnce({ rows: [] })
+      // post-link SELECT data FROM tracker_items
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            data: {
+              linkedSessions: ['session_ambient'],
+              linkedPullRequests: [
+                {
+                  remote: 'chesscom/chess-backend',
+                  number: 42,
+                  url: 'https://github.com/chesscom/chess-backend/pull/42',
+                },
+              ],
+            },
+          },
+        ],
+      })
+      // linkPullRequestToSession (from itemPrs propagation, already present -> no UPDATE)
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            metadata: {
+              linkedTrackerItemIds: ['task_target'],
+              linkedPullRequests: [
+                {
+                  remote: 'chesscom/chess-backend',
+                  number: 42,
+                  url: 'https://github.com/chesscom/chess-backend/pull/42',
+                },
+              ],
+            },
+          },
+        ],
+      })
+      // notifyTrackerItemUpdated
+      .mockResolvedValueOnce({ rows: [trackerRow] })
+      // notifySessionLinkedTrackerChanged read
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            metadata: {
+              linkedTrackerItemIds: ['task_target'],
+              linkedPullRequests: [
+                {
+                  remote: 'chesscom/chess-backend',
+                  number: 42,
+                  url: 'https://github.com/chesscom/chess-backend/pull/42',
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    const result = await handleTrackerLinkSession(
+      { trackerId: 'NIM-1', pullRequest: 'ChessCom/chess-backend#42' },
+      'session_ambient',
+      '/tmp/ws',
+    );
+
+    expect(result.isError).toBe(false);
+    const payload = JSON.parse(result.content[0].text!);
+    expect(payload.structured.trackerId).toBe('task_target');
+    expect(payload.structured.sessionId).toBe('session_ambient');
+    expect(payload.structured.linkedPullRequests).toEqual([
+      {
+        remote: 'chesscom/chess-backend',
+        number: 42,
+        url: 'https://github.com/chesscom/chess-backend/pull/42',
+      },
+    ]);
   });
 });
 

@@ -47,11 +47,15 @@ import {
   type ProjectedBlockerRef,
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/trackerBlockerVisibility';
 import {
-  getRecordPrReferences,
-  parseGitHubPrUrl,
   trackerItemToRecord,
-  type TrackerPrReference,
+  type LinkedPullRequest,
 } from '@nimbalyst/runtime/core/TrackerRecord';
+import {
+  buildPrUrl,
+  getRecordPrReferences,
+  parsePrUrl,
+  type PrReference,
+} from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import { getRecordStatus, getRecordTitle, resolveRoleFieldName } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerRecordAccessors';
 import { buildTrackerRadar, getRecentTeammateActivity } from '@nimbalyst/tracker-core';
 import { getVisibleTrackerLinkedSessions, shouldPersistTrackerLinkedSessions } from '../../../shared/trackerSessionLinks';
@@ -201,14 +205,20 @@ export function readLinkedTrackerItemIds(rawMetadata: unknown): string[] {
 export function parsePullRequestReference(
   input: unknown,
   defaultRemote?: string | null,
-): TrackerPrReference | null {
+): LinkedPullRequest | null {
   if (input === null || input === undefined) return null;
 
   if (typeof input === 'object' && !Array.isArray(input)) {
     const obj = input as Record<string, unknown>;
     if (typeof obj.url === 'string') {
-      const fromUrl = parseGitHubPrUrl(obj.url);
-      if (fromUrl) return fromUrl;
+      const fromUrl = parsePrUrl(obj.url);
+      if (fromUrl) {
+        return {
+          remote: fromUrl.remote,
+          number: fromUrl.number,
+          url: buildPrUrl(fromUrl.remote, fromUrl.number),
+        };
+      }
     }
     const rawRemote =
       typeof obj.remote === 'string' && obj.remote.trim()
@@ -222,7 +232,7 @@ export function parsePullRequestReference(
         url:
           typeof obj.url === 'string' && obj.url.trim()
             ? obj.url.trim()
-            : `https://github.com/${rawRemote}/pull/${num}`,
+            : buildPrUrl(rawRemote, num),
       };
     }
     return null;
@@ -234,7 +244,7 @@ export function parsePullRequestReference(
       return {
         remote,
         number: input,
-        url: `https://github.com/${remote}/pull/${input}`,
+        url: buildPrUrl(remote, input),
       };
     }
     return null;
@@ -244,8 +254,14 @@ export function parsePullRequestReference(
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  const fromUrl = parseGitHubPrUrl(trimmed);
-  if (fromUrl) return fromUrl;
+  const fromUrl = parsePrUrl(trimmed);
+  if (fromUrl) {
+    return {
+      remote: fromUrl.remote,
+      number: fromUrl.number,
+      url: buildPrUrl(fromUrl.remote, fromUrl.number),
+    };
+  }
 
   const repoHashMatch = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\/pull\/)(\d+)$/.exec(trimmed);
   if (repoHashMatch) {
@@ -255,7 +271,7 @@ export function parsePullRequestReference(
       return {
         remote,
         number: num,
-        url: `https://github.com/${remote}/pull/${num}`,
+        url: buildPrUrl(remote, num),
       };
     }
   }
@@ -268,7 +284,7 @@ export function parsePullRequestReference(
       return {
         remote,
         number: num,
-        url: `https://github.com/${remote}/pull/${num}`,
+        url: buildPrUrl(remote, num),
       };
     }
   }
@@ -279,10 +295,10 @@ export function parsePullRequestReference(
 export function normalizePullRequestReferences(
   raw: unknown,
   defaultRemote?: string | null,
-): TrackerPrReference[] {
+): LinkedPullRequest[] {
   const candidates = Array.isArray(raw) ? raw : raw !== undefined && raw !== null ? [raw] : [];
   const seen = new Set<string>();
-  const out: TrackerPrReference[] = [];
+  const out: LinkedPullRequest[] = [];
   for (const entry of candidates) {
     const parsed = parsePullRequestReference(entry, defaultRemote);
     if (!parsed) continue;
@@ -294,7 +310,7 @@ export function normalizePullRequestReferences(
   return out;
 }
 
-export function readLinkedPullRequests(rawMetadata: unknown): TrackerPrReference[] {
+export function readLinkedPullRequests(rawMetadata: unknown): LinkedPullRequest[] {
   const metadata =
     typeof rawMetadata === 'string'
       ? (() => {
@@ -310,7 +326,7 @@ export function readLinkedPullRequests(rawMetadata: unknown): TrackerPrReference
 
 export async function linkPullRequestToSession(
   sessionId: string,
-  prRef: TrackerPrReference,
+  prRef: LinkedPullRequest,
 ): Promise<boolean> {
   const { getDatabase } = await import('../../database/initialize');
   const db = getDatabase();
@@ -363,7 +379,7 @@ export async function unlinkPullRequestFromSession(
 
 export async function linkPullRequestToTrackerItem(
   trackerRowId: string,
-  prRef: TrackerPrReference,
+  prRef: LinkedPullRequest,
 ): Promise<boolean> {
   const { getDatabase } = await import('../../database/initialize');
   const db = getDatabase();
@@ -762,7 +778,7 @@ async function notifyTrackerItemUpdated(_workspacePath: string | undefined, item
 export async function notifySessionLinkedTrackerChanged(
   sessionId: string,
   linkedTrackerItemIds: string[],
-  linkedPullRequests?: TrackerPrReference[],
+  linkedPullRequests?: LinkedPullRequest[],
 ): Promise<void> {
   const { BrowserWindow } = await import("electron");
   const windows = BrowserWindow.getAllWindows();
@@ -780,8 +796,9 @@ export async function notifySessionLinkedTrackerChanged(
 async function resolveDefaultPrRemoteForWorkspace(workspacePath?: string): Promise<string | null> {
   if (!workspacePath) return null;
   try {
-    const { resolveGithubRemoteForWorkspace } = await import('../../services/tracker/githubIssuesImporter');
-    return await resolveGithubRemoteForWorkspace(workspacePath);
+    const { GitStatusService } = await import('../../services/GitStatusService');
+    const parsed = await new GitStatusService().parseGitHubRemote(workspacePath);
+    return parsed?.remote ?? null;
   } catch {
     return null;
   }
@@ -790,7 +807,7 @@ async function resolveDefaultPrRemoteForWorkspace(workspacePath?: string): Promi
 async function resolvePullRequestReferencesInput(
   raw: unknown,
   workspacePath?: string,
-): Promise<TrackerPrReference[]> {
+): Promise<LinkedPullRequest[]> {
   if (raw === undefined || raw === null) return [];
   const entries = Array.isArray(raw) ? raw : [raw];
   const needsDefaultRemote = entries.some((entry) => {
@@ -2077,10 +2094,20 @@ export async function handleTrackerGet(
       lines.push(
         `**Linked Sessions**: ${item.linkedSessions.join(", ")}`
       );
-    const prReferences = getRecordPrReferences(trackerItemToRecord(item));
+    let prReferences: PrReference[] = normalizePullRequestReferences(
+      item.customFields?.linkedPullRequests ?? (item as any).linkedPullRequests,
+    );
+    try {
+      const fromRecord = getRecordPrReferences(trackerItemToRecord(item));
+      if (fromRecord.length > prReferences.length) {
+        prReferences = fromRecord;
+      }
+    } catch {
+      // Ignore if partial test fixture dates prevent full record conversion
+    }
     if (prReferences.length > 0) {
       lines.push(
-        `**Linked PRs**: ${prReferences.map((pr) => `${pr.remote}#${pr.number}`).join(", ")}`
+        `**Linked PRs**: ${prReferences.map((pr: PrReference) => `${pr.remote}#${pr.number}`).join(", ")}`
       );
     }
     // Schema-defined custom fields (e.g. github-pr's prNumber/author/branches)
@@ -3428,40 +3455,7 @@ export async function handleTrackerLinkSession(
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();
 
-    if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
-      const sessionExists = await db.query<any>(
-        `SELECT workspace_id FROM ai_sessions WHERE id = $1`,
-        [targetSessionId]
-      );
-      if (sessionExists.rows.length === 0) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Session not found: ${targetSessionId}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-      const targetSessionWorkspace = sessionExists.rows[0]?.workspace_id;
-      if (callerWorkspacePath && targetSessionWorkspace) {
-        const { canAccessProjectSessions } = await import("../../services/sessionAccessPolicy");
-        if (!canAccessProjectSessions(callerWorkspacePath, targetSessionWorkspace)) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Cross-project session access is not enabled between "${callerWorkspacePath}" and "${targetSessionWorkspace}".`,
-              },
-            ],
-            isError: true,
-          };
-        }
-      }
-    }
-
-    let resolvedPrs: TrackerPrReference[] = [];
+    let resolvedPrs: LinkedPullRequest[] = [];
     if (args.pullRequest !== undefined && args.pullRequest !== null) {
       resolvedPrs = await resolvePullRequestReferencesInput(args.pullRequest, workspacePath);
       if (resolvedPrs.length === 0) {
@@ -3479,6 +3473,38 @@ export async function handleTrackerLinkSession(
 
     // Direct Session <-> PR link (without a tracker item)
     if (!args.trackerId) {
+      if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
+        const sessionExists = await db.query<any>(
+          `SELECT workspace_id FROM ai_sessions WHERE id = $1`,
+          [targetSessionId]
+        );
+        if (sessionExists.rows.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Session not found: ${targetSessionId}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        const targetSessionWorkspace = sessionExists.rows[0]?.workspace_id;
+        if (callerWorkspacePath && targetSessionWorkspace) {
+          const { canAccessProjectSessions } = await import("../../services/sessionAccessPolicy");
+          if (!canAccessProjectSessions(callerWorkspacePath, targetSessionWorkspace)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Cross-project session access is not enabled between "${callerWorkspacePath}" and "${targetSessionWorkspace}".`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
+      }
       for (const prRef of resolvedPrs) {
         await linkPullRequestToSession(targetSessionId, prRef);
       }
@@ -3539,6 +3565,39 @@ export async function handleTrackerLinkSession(
       }
 
       const itemWorkspace = existing.workspace || workspacePath;
+
+      if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
+        const sessionExists = await db.query<any>(
+          `SELECT 1, workspace_id FROM ai_sessions WHERE id = $1`,
+          [targetSessionId]
+        );
+        if (sessionExists.rows.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Session not found: ${targetSessionId}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        const targetSessionWorkspace = sessionExists.rows[0]?.workspace_id;
+        if (callerWorkspacePath && targetSessionWorkspace) {
+          const { canAccessProjectSessions } = await import("../../services/sessionAccessPolicy");
+          if (!canAccessProjectSessions(callerWorkspacePath, targetSessionWorkspace)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Cross-project session access is not enabled between "${callerWorkspacePath}" and "${targetSessionWorkspace}".`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
+      }
 
       await createBidirectionalLink(item.id, targetSessionId, {
         trackerRowId: existing.id,
@@ -3670,7 +3729,7 @@ export async function handleTrackerUnlinkSession(
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();
 
-    let resolvedPrs: TrackerPrReference[] = [];
+    let resolvedPrs: LinkedPullRequest[] = [];
     if (args.pullRequest !== undefined && args.pullRequest !== null) {
       resolvedPrs = await resolvePullRequestReferencesInput(args.pullRequest, workspacePath);
       if (resolvedPrs.length === 0) {

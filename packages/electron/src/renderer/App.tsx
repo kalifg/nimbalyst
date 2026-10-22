@@ -294,7 +294,7 @@ import {
   trackerModeLayoutAtom,
   trackerSidebarCollapsedAtom,
 } from './store/atoms/trackers';
-import { prNavigateRequestAtom } from './store/atoms/pullRequests';
+import { prNavigateRequestAtom, prRemoteAtom } from './store/atoms/pullRequests';
 import {
   terminalPanelVisibleAtom,
   terminalPanelHeightAtom,
@@ -2188,6 +2188,38 @@ export default function App() {
     const handleNavigatePr = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (typeof detail?.remote === 'string' && typeof detail?.prNumber === 'number') {
+        const currentRemote = store.get(prRemoteAtom);
+        const wantedRemote = detail.remote.toLowerCase();
+        if (currentRemote && currentRemote.remote.toLowerCase() === wantedRemote) {
+          setActiveMode('pr-review');
+          store.set(prNavigateRequestAtom, {
+            remote: detail.remote,
+            prNumber: detail.prNumber,
+            version: detail.version ?? Date.now(),
+          });
+          return;
+        }
+        // Cross-repo PR: resolve an accessible local project with this GitHub remote,
+        // or fall back to opening the GitHub PR URL externally.
+        if (workspacePath && window.electronAPI?.invoke) {
+          void window.electronAPI
+            .invoke('pr:resolve-workspace-for-remote', {
+              workspacePath,
+              remote: detail.remote,
+            })
+            .then((res: { success?: boolean; data?: { workspacePath?: string | null } } | undefined) => {
+              const targetWs = res?.data?.workspacePath;
+              if (targetWs && targetWs !== workspacePath) {
+                void window.electronAPI?.invoke('workspace:open', targetWs);
+                return;
+              }
+              window.open(`https://github.com/${detail.remote}/pull/${detail.prNumber}`, '_blank');
+            })
+            .catch(() => {
+              window.open(`https://github.com/${detail.remote}/pull/${detail.prNumber}`, '_blank');
+            });
+          return;
+        }
         setActiveMode('pr-review');
         store.set(prNavigateRequestAtom, {
           remote: detail.remote,
@@ -2199,7 +2231,7 @@ export default function App() {
 
     window.addEventListener('nimbalyst:navigate-pr', handleNavigatePr);
     return () => window.removeEventListener('nimbalyst:navigate-pr', handleNavigatePr);
-  }, [setActiveMode]);
+  }, [setActiveMode, workspacePath]);
 
   // Host hook for converting a legacy inline tracker embed into a real tracked
   // item. The runtime TrackerPlugin (platform-agnostic) calls this to create
