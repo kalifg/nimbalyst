@@ -133,6 +133,27 @@ describe('Cursor Agent stream-json mapping', () => {
     expect((shell?.toolResult?.result as ToolResult)?.exit_code).toBe(0);
   });
 
+  it('does not drop Cursor Task calls from the live stream', () => {
+    const mapped = mapCursorRecord({
+      type: 'tool_call',
+      subtype: 'started',
+      call_id: 'task-live',
+      tool_call: {
+        taskToolCall: {
+          args: { description: 'Inspect the parser', prompt: 'Find the missing mapping.', subagentType: 'explore' },
+        },
+      },
+    });
+    expect(mapped).toEqual([{
+      type: 'tool_call',
+      toolCall: {
+        id: 'task-live',
+        name: 'task',
+        arguments: { description: 'Inspect the parser', prompt: 'Find the missing mapping.', subagentType: 'explore' },
+      },
+    }]);
+  });
+
   it('closes the turn with the latest prompt as the fill and no invented window', () => {
     const raw = loadFixture('cursorAgentStreamJson.editTurn.ndjson')
       .map((r) => r.usage as Record<string, number> | undefined)
@@ -196,6 +217,63 @@ describe('HeadlessAgentRawParser transcript projection', () => {
     expect(events.some(
       (e) => e.type === 'tool_call_completed' && e.providerToolCallId === started.providerToolCallId,
     )).toBe(true);
+  });
+
+  it('projects Cursor Task calls as subagents instead of generic tools', async () => {
+    const parser = new HeadlessAgentRawParser('cursor-agent');
+    const started = await parser.parseMessage(
+      outputRow({
+        type: 'tool_call',
+        subtype: 'started',
+        call_id: 'task-1',
+        tool_call: {
+          taskToolCall: {
+            args: {
+              description: 'Inspect the parser',
+              prompt: 'Find where Cursor task calls are rendered.',
+              subagentType: 'explore',
+              model: 'grok-4.7',
+            },
+          },
+        },
+      }),
+      context,
+    );
+    expect(started).toEqual([{
+      type: 'subagent_started',
+      subagentId: 'task-1',
+      agentType: 'explore',
+      prompt: 'Find where Cursor task calls are rendered.',
+      model: 'grok-4.7',
+      isBackground: false,
+      createdAt: undefined,
+    }]);
+
+    const completed = await parser.parseMessage(
+      outputRow({
+        type: 'tool_call',
+        subtype: 'completed',
+        call_id: 'task-1',
+        tool_call: {
+          taskToolCall: {
+            args: { subagentType: 'explore', model: 'grok-4.7' },
+            result: {
+              result: {
+                success: { agentId: 'agent-1', resultSuffix: 'Found the missing Task mapping.' },
+              },
+            },
+          },
+        },
+      }),
+      context,
+    );
+    expect(completed).toEqual([{
+      type: 'subagent_completed',
+      subagentId: 'task-1',
+      status: 'completed',
+      resultSummary: 'Found the missing Task mapping.',
+      model: 'grok-4.7',
+    }]);
   });
 
   it('drops per-token deltas and renders the turn-final assistant message', async () => {
