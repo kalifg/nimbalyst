@@ -46,6 +46,8 @@ export interface SessionMeta {
   tags?: string[];
   // Linked tracker item IDs (from metadata JSONB)
   linkedTrackerItemIds?: string[];
+  // Linked pull requests (from metadata JSONB)
+  linkedPullRequests?: Array<{ remote: string; number: number; url?: string }>;
   // Branch tracking - SEPARATE from hierarchical parentSessionId
   branchedFromSessionId?: string;
   branchPointMessageId?: number;

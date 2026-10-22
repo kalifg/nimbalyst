@@ -90,6 +90,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Workstream editor tabs (multi-file editing per session)
 - Workstream session tabs (switch between child sessions)
 - Agent-to-agent session spawning (`/launch-new-session` slash command + `spawn_session` MCP tool) — sibling mode auto-promotes the caller into a workstream so the new session shares files-edited, tabs, and `get_workstream_overview`; isolated mode (`isolated: true`) creates a top-level session with no parent so fix-and-commit work doesn't pollute the caller's workstream
+- Cross-project session orchestration and Workspace Root Groups — configure parent root groups (e.g., a multi-repo directory) or per-project allowlists in **Settings → Agent Features** and **Settings → Project → Agent Permissions** so sessions can read/edit files, propose git commits across nested repositories, and discover, create, read, and prompt sessions in sibling or selected projects
 - Launching sessions can select a child session's reasoning effort, and coordinating sessions can interrupt a running session to deliver an instruction immediately
 
 ## Session Kanban Board
@@ -172,6 +173,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Git operations panel with a Changes list where users select files and commit directly or ask AI to write the message
 - AI-assisted commit message generation
 - Interactive git commit proposal widget with individual-hunk selection to commit only the intended lines of a shared file
+- Commit proposals can target another registered worktree of the session's repository; the widget names its branch and path, auto-commits when covered by an explicitly trusted commit root with auto-commit enabled, and requires manual approval on desktop otherwise
 - Commit history view with ahead/behind tracking and links to the AI sessions that produced commits
 - Per-repository status, branches, file lists, and commit controls for multi-folder projects; Commit with AI proposes separate commits per repository
 - Auto-commit mode (toggle)

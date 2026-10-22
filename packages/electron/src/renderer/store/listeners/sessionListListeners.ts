@@ -99,13 +99,18 @@ export function initSessionListListeners(): () => void {
   );
 
   // Handle linked tracker item changes (from tracker_link_session, tracker_link_file, auto-linking)
-  const handleLinkedTrackerChanged = (data: { sessionId: string; linkedTrackerItemIds: string[] }) => {
+  const handleLinkedTrackerChanged = (data: {
+    sessionId: string;
+    linkedTrackerItemIds?: string[];
+    linkedPullRequests?: Array<{ remote: string; number: number; url?: string }>;
+  }) => {
     const registry = new Map(store.get(sessionRegistryAtom));
     const meta = registry.get(data.sessionId);
     if (meta) {
       registry.set(data.sessionId, {
         ...meta,
-        linkedTrackerItemIds: data.linkedTrackerItemIds,
+        ...(data.linkedTrackerItemIds !== undefined && { linkedTrackerItemIds: data.linkedTrackerItemIds }),
+        ...(data.linkedPullRequests !== undefined && { linkedPullRequests: data.linkedPullRequests }),
       });
       store.set(sessionRegistryAtom, registry);
     }

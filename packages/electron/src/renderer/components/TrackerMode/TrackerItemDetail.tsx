@@ -293,11 +293,51 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   }, [externalOrigin?.providerId, workspacePath]);
 
   // Resolve linked sessions from registry via the shared resolver so this view
-  // and the PR view surface identical results (see resolveLinkedSessions.ts).
-  const linkedSessions = useMemo(
-    () => resolveLinkedSessions(item, sessionRegistry),
-    [item, sessionRegistry]
-  );
+  // and the PR view surface identical results (see resolveLinkedSessions.ts),
+  // plus any cross-project sessions linked from accessible projects.
+  const [crossProjectLinkedSessions, setCrossProjectLinkedSessions] = useState<SessionMeta[]>([]);
+  const [crossProjectAccessibleSessions, setCrossProjectAccessibleSessions] = useState<SessionMeta[]>([]);
+
+  const loadCrossProjectSessions = useCallback(async () => {
+    if (!item?.id || !workspacePath || !window.electronAPI?.invoke) {
+      setCrossProjectLinkedSessions([]);
+      setCrossProjectAccessibleSessions([]);
+      return;
+    }
+    try {
+      const res = (await window.electronAPI.invoke('tracker:get-linked-and-accessible-sessions', {
+        workspacePath,
+        trackerId: item.id,
+        documentPath: item.system?.documentPath,
+        linkedSessionIds: item.system?.linkedSessions,
+      })) as {
+        success?: boolean;
+        linkedSessions?: SessionMeta[];
+        accessibleSessions?: SessionMeta[];
+      } | null;
+      if (res?.success) {
+        setCrossProjectLinkedSessions(res.linkedSessions ?? []);
+        setCrossProjectAccessibleSessions(res.accessibleSessions ?? []);
+      }
+    } catch {
+      // Ignore in test environments without this handler
+    }
+  }, [item?.id, item?.system?.documentPath, item?.system?.linkedSessions, workspacePath]);
+
+  useEffect(() => {
+    void loadCrossProjectSessions();
+  }, [loadCrossProjectSessions]);
+
+  const linkedSessions = useMemo(() => {
+    const local = resolveLinkedSessions(item, sessionRegistry);
+    if (crossProjectLinkedSessions.length === 0) return local;
+    const byId = new Map<string, SessionMeta>();
+    for (const s of local) byId.set(s.id, s);
+    for (const s of crossProjectLinkedSessions) {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    }
+    return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [item, sessionRegistry, crossProjectLinkedSessions]);
 
   // PR reference on the workspace's detected GitHub remote → "Open PR view"
   // jump. Reference-based (url-field match or explicit link), any item type.
@@ -315,14 +355,20 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   const [linkSessionError, setLinkSessionError] = useState<string | null>(null);
   const availableSessions = useMemo(() => {
     if (!workspacePath) return [] as SessionMeta[];
-    return Array.from(sessionRegistry.values())
-      .filter((session) => {
-        if (session.workspaceId !== workspacePath) return false;
-        if (session.isArchived) return false;
-        return !linkedSessionIds.has(session.id);
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [linkedSessionIds, sessionRegistry, workspacePath]);
+    const localAvailable = Array.from(sessionRegistry.values()).filter((session) => {
+      if (session.workspaceId !== workspacePath) return false;
+      if (session.isArchived) return false;
+      return !linkedSessionIds.has(session.id);
+    });
+    const byId = new Map<string, SessionMeta>();
+    for (const s of localAvailable) byId.set(s.id, s);
+    for (const s of crossProjectAccessibleSessions) {
+      if (!s.isArchived && !linkedSessionIds.has(s.id) && !byId.has(s.id)) {
+        byId.set(s.id, s);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [linkedSessionIds, sessionRegistry, workspacePath, crossProjectAccessibleSessions]);
   const filteredAvailableSessions = useMemo(() => {
     if (!sessionSearchQuery.trim()) {
       return availableSessions.slice(0, 8);
@@ -554,6 +600,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
         throw new Error(result?.error || 'Failed to link session');
       }
       await refreshSessionList();
+      await loadCrossProjectSessions();
       setIsLinkingExistingSession(false);
       setSessionSearchQuery('');
     } catch (err) {
@@ -561,7 +608,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
     } finally {
       setLinkingSessionId(null);
     }
-  }, [item, refreshSessionList]);
+  }, [item, refreshSessionList, loadCrossProjectSessions]);
 
   /**
    * Tags are the one field that stays an always-open row: they're edited far
@@ -1039,24 +1086,43 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
             )}
             {linkedSessions.length > 0 ? (
               <div className="space-y-1">
-                {linkedSessions.map((session) => (
-                  <button
-                    key={session.id}
-                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left hover:bg-nim-tertiary transition-colors group"
-                    onClick={() => onSwitchToAgentMode?.(session.id)}
-                    title={`Open session: ${session.title}`}
-                  >
-                    <span className="shrink-0 flex items-center text-nim-muted">
-                      <ProviderIcon provider={session.provider || 'claude'} size={14} />
-                    </span>
-                    <span className="flex-1 text-xs text-nim truncate">
-                      {session.title || 'Untitled session'}
-                    </span>
-                    <span className="text-[10px] text-nim-faint shrink-0">
-                      {getRelativeTimeString(session.updatedAt)}
-                    </span>
-                  </button>
-                ))}
+                {linkedSessions.map((session) => {
+                  const isOtherWorkspace = Boolean(
+                    session.workspaceId && workspacePath && session.workspaceId !== workspacePath,
+                  );
+                  const otherWorkspaceLabel = isOtherWorkspace
+                    ? session.workspaceId?.split(/[/\\]/).filter(Boolean).pop()
+                    : null;
+                  return (
+                    <button
+                      key={session.id}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left hover:bg-nim-tertiary transition-colors group"
+                      onClick={() => {
+                        if (isOtherWorkspace && session.workspaceId) {
+                          void window.electronAPI?.invoke?.('workspace:open', session.workspaceId);
+                          return;
+                        }
+                        onSwitchToAgentMode?.(session.id);
+                      }}
+                      title={`Open session: ${session.title}${otherWorkspaceLabel ? ` (${otherWorkspaceLabel})` : ''}`}
+                    >
+                      <span className="shrink-0 flex items-center text-nim-muted">
+                        <ProviderIcon provider={session.provider || 'claude'} size={14} />
+                      </span>
+                      <span className="flex-1 text-xs text-nim truncate">
+                        {session.title || 'Untitled session'}
+                      </span>
+                      {otherWorkspaceLabel && (
+                        <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-nim-tertiary text-nim-muted">
+                          {otherWorkspaceLabel}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-nim-faint shrink-0">
+                        {getRelativeTimeString(session.updatedAt)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-[11px] text-nim-faint m-0">No linked sessions</p>

@@ -22,6 +22,10 @@ import { isLocalIssueKey } from '../../shared/localIssueKey';
 import type { CommitDetectedEvent } from '../file/GitRefWatcher';
 import type { TrackerAutomationSettings } from '../utils/store';
 import { getEffectiveTrackerAutomation } from '../utils/store';
+import {
+  canAccessProjectSessions,
+  hasCrossProjectAccessConfigured,
+} from './sessionAccessPolicy';
 import { getCurrentIdentity } from './TrackerIdentityService';
 import { appendActivity } from './tracker/trackerActivity';
 import type { LinkedCommit } from '@nimbalyst/runtime';
@@ -317,7 +321,8 @@ export class CommitTrackerLinker {
       .map((row: { issue_key?: string | null }) => getIssueKeyPrefix(row.issue_key))
       .find((value: string | undefined): value is string => Boolean(value));
 
-    const matches = parseIssueKeys(event.commitMessage, prefix);
+    const crossProjectEnabled = hasCrossProjectAccessConfigured(event.workspacePath);
+    const matches = parseIssueKeys(event.commitMessage, crossProjectEnabled ? undefined : prefix);
     if (matches.length === 0) return;
 
     const commit: LinkedCommit = {
@@ -329,21 +334,37 @@ export class CommitTrackerLinker {
     for (const match of matches) {
       try {
         // Look up tracker item by issue_key
-        const itemResult = await db.query(
+        let itemResult = await db.query(
           `SELECT id, data FROM tracker_items WHERE issue_key = $1 AND workspace = $2`,
           [match.issueKey, event.workspacePath]
         );
+        let itemWorkspace = event.workspacePath;
+
+        if (itemResult.rows.length === 0 && crossProjectEnabled) {
+          const crossResult = await db.query(
+            `SELECT id, workspace, data FROM tracker_items WHERE issue_key = $1`,
+            [match.issueKey],
+          );
+          const accessibleRow = (crossResult.rows ?? []).find(
+            (r: { workspace?: string }) =>
+              r?.workspace && canAccessProjectSessions(event.workspacePath, r.workspace),
+          );
+          if (accessibleRow) {
+            itemResult = { rows: [accessibleRow] };
+            itemWorkspace = accessibleRow.workspace;
+          }
+        }
 
         if (itemResult.rows.length === 0) continue;
 
         const row = itemResult.rows[0];
         const itemId = row.id;
 
-        await this.appendCommitToItem(itemId, commit, event.workspacePath);
+        await this.appendCommitToItem(itemId, commit, itemWorkspace);
 
         // Auto-close if closing keyword and setting enabled
         if (match.shouldClose && settings.autoCloseOnCommit) {
-          await this.closeTrackerItem(itemId, event.commitHash, event.workspacePath);
+          await this.closeTrackerItem(itemId, event.commitHash, itemWorkspace);
         }
       } catch (error) {
         logger.main.error(`[CommitTrackerLinker] Error linking ${match.issueKey}:`, error);
@@ -363,10 +384,23 @@ export class CommitTrackerLinker {
     const db = this.getDb();
     if (!db) return;
 
-    const result = await db.query(
+    let result = await db.query(
       `SELECT data FROM tracker_items WHERE id = $1 AND workspace = $2`,
       [itemId, workspacePath]
     );
+    if (result.rows.length === 0 && hasCrossProjectAccessConfigured(workspacePath)) {
+      const crossResult = await db.query(
+        `SELECT workspace, data FROM tracker_items WHERE id = $1`,
+        [itemId],
+      );
+      const accessible = (crossResult.rows ?? []).find(
+        (r: { workspace?: string }) =>
+          r?.workspace && canAccessProjectSessions(workspacePath, r.workspace),
+      );
+      if (accessible) {
+        result = { rows: [accessible] };
+      }
+    }
     if (result.rows.length === 0) return;
 
     const data = typeof result.rows[0].data === 'string'
@@ -418,7 +452,26 @@ export class CommitTrackerLinker {
       [workspacePath, ...trackerIds]
     );
 
-    return (result.rows as Array<{ id: string; issue_key?: string | null }>)
+    const rows: Array<{ id: string; issue_key?: string | null }> = [...(result.rows ?? [])];
+    if (rows.length < trackerIds.length && hasCrossProjectAccessConfigured(workspacePath)) {
+      const foundIds = new Set(rows.map((r) => r.id));
+      const remainingIds = trackerIds.filter((id) => !foundIds.has(id));
+      if (remainingIds.length > 0) {
+        const crossPlaceholders = remainingIds.map((_, index) => `$${index + 1}`).join(', ');
+        const crossResult = await db.query(
+          `SELECT id, workspace, issue_key FROM tracker_items
+           WHERE id IN (${crossPlaceholders})`,
+          remainingIds,
+        );
+        for (const row of (crossResult.rows ?? []) as Array<{ id: string; workspace?: string; issue_key?: string | null }>) {
+          if (row.workspace && canAccessProjectSessions(workspacePath, row.workspace)) {
+            rows.push(row);
+          }
+        }
+      }
+    }
+
+    return rows
       .filter((row) => typeof row.issue_key === 'string' && closingKeys.has(row.issue_key.toUpperCase()))
       .map((row) => row.id);
   }
@@ -440,10 +493,23 @@ export class CommitTrackerLinker {
     const db = this.getDb();
     if (!db) return;
 
-    const result = await db.query(
+    let result = await db.query(
       `SELECT type, data FROM tracker_items WHERE id = $1 AND workspace = $2`,
       [itemId, workspacePath]
     );
+    if (result.rows.length === 0 && hasCrossProjectAccessConfigured(workspacePath)) {
+      const crossResult = await db.query(
+        `SELECT workspace, type, data FROM tracker_items WHERE id = $1`,
+        [itemId],
+      );
+      const accessible = (crossResult.rows ?? []).find(
+        (r: { workspace?: string }) =>
+          r?.workspace && canAccessProjectSessions(workspacePath, r.workspace),
+      );
+      if (accessible) {
+        result = { rows: [accessible] };
+      }
+    }
     if (result.rows.length === 0) return;
 
     const data = typeof result.rows[0].data === 'string'

@@ -6,9 +6,10 @@
  * Collapse state is persisted at the project level via agentModeLayoutAtom.
  */
 
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
+import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import { trackerItemByIdAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import {
   defaultTrackerTypeColor,
@@ -132,12 +133,41 @@ interface TrackerItemRowProps {
 }
 
 const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNavigate }) => {
-  const item = useAtomValue(trackerItemByIdAtom(itemId));
+  const localItem = useAtomValue(trackerItemByIdAtom(itemId));
+  const [remoteItem, setRemoteItem] = useState<TrackerRecord | null>(null);
+  const [remoteWorkspacePath, setRemoteWorkspacePath] = useState<string | null>(null);
   const prRemote = useAtomValue(prRemoteAtom);
 
+  useEffect(() => {
+    if (localItem) {
+      setRemoteItem(null);
+      setRemoteWorkspacePath(null);
+      return;
+    }
+    let cancelled = false;
+    window.electronAPI
+      ?.invoke?.('tracker:get-item-by-id', { itemId })
+      .then((res: { success?: boolean; item?: TrackerRecord | null; workspacePath?: string | null } | null) => {
+        if (!cancelled && res?.success && res.item) {
+          setRemoteItem(res.item);
+          setRemoteWorkspacePath(res.workspacePath ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, localItem]);
+
+  const item = localItem ?? remoteItem;
+
   const handleClick = useCallback(() => {
+    if (!localItem && remoteWorkspacePath) {
+      void window.electronAPI?.invoke?.('workspace:open', remoteWorkspacePath);
+      return;
+    }
     onNavigate(itemId);
-  }, [onNavigate, itemId]);
+  }, [localItem, onNavigate, itemId, remoteWorkspacePath]);
 
   // PR jump when the item references a PR on the workspace's GitHub remote.
   const prReference = useMemo(() => {
@@ -155,12 +185,16 @@ const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNa
   const icon = defaultTrackerTypeIcon(item.primaryType);
   const title = (item.fields.title as string) || 'Untitled';
   const status = item.fields.status as string;
+  const remoteProjectName =
+    !localItem && remoteWorkspacePath
+      ? remoteWorkspacePath.split(/[/\\]/).filter(Boolean).pop()
+      : null;
 
   return (
     <button
       className="tracker-item-row w-full flex items-center gap-2 px-2 py-1.5 rounded bg-transparent border-none cursor-pointer text-left hover:bg-[var(--nim-bg-hover)] transition-colors"
       onClick={handleClick}
-      title={`${item.primaryType}: ${title}`}
+      title={`${item.primaryType}: ${title}${remoteProjectName ? ` (${remoteProjectName})` : ''}`}
       data-testid="tracker-item-row"
     >
       <MaterialSymbol
@@ -172,6 +206,11 @@ const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNa
       <span className="flex-1 text-xs text-[var(--nim-text)] truncate">
         {title}
       </span>
+      {remoteProjectName && (
+        <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
+          {remoteProjectName}
+        </span>
+      )}
       {prReference && (
         <span
           role="button"

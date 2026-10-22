@@ -24,6 +24,7 @@ type CreateSessionArgs = {
   worktreeId?: string;
   toolScope?: string;
   effortLevel?: string;
+  workspacePath?: string;
 };
 
 type SpawnSessionArgs = {
@@ -41,6 +42,7 @@ type SpawnSessionArgs = {
    */
   isolated?: boolean;
   effortLevel?: string;
+  workspacePath?: string;
 };
 
 type RespondToPromptArgs = {
@@ -92,7 +94,8 @@ type NotifyUserArgs = {
 interface MetaAgentToolFns {
   listWorktrees: (
     metaSessionId: string,
-    workspaceId: string
+    workspaceId: string,
+    targetWorkspacePath?: string
   ) => Promise<string>;
   createSession: (
     metaSessionId: string,
@@ -181,22 +184,33 @@ export const META_AGENT_TOOL_DEFS: Array<{
   {
     name: "list_worktrees",
     description:
-      "List the available git worktrees for this workspace so you can attach a child session to an existing branch or decide whether to create a fresh worktree.",
+      "List the available git worktrees for this workspace (or another accessible project when workspacePath is provided) so you can attach a child session to an existing branch or decide whether to create a fresh worktree.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another accessible project workspace whose worktrees you want to list.",
+        },
+      },
     },
   },
   {
     name: "create_session",
     description:
-      "Spawn a new child session for a focused task. Can optionally create a dedicated worktree or attach the session to an existing worktree, then seed it with an initial prompt. Pass toolScope to control the child's capabilities: use \"read\" or \"write\" for analyze/research tasks so the child cannot run builds or claim to have run them; \"full\" (default) grants run_command.",
+      "Spawn a new child session for a focused task. Can optionally target another accessible project via workspacePath, create a dedicated worktree or attach the session to an existing worktree, then seed it with an initial prompt. Pass toolScope to control the child's capabilities: use \"read\" or \"write\" for analyze/research tasks so the child cannot run builds or claim to have run them; \"full\" (default) grants run_command.",
     inputSchema: {
       type: "object",
       properties: {
         title: {
           type: "string",
           description: "Optional title for the child session.",
+        },
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another project workspace to create the session in (requires shared Workspace Root Group or Cross-Project Session Access permission). Omit to create in the current workspace.",
         },
         provider: {
           type: "string",
@@ -281,6 +295,11 @@ export const META_AGENT_TOOL_DEFS: Array<{
           enum: ["low", "medium", "high", "xhigh", "max", "ultra"],
           description:
             "Optional reasoning effort for the new session (e.g. model 'openai-codex:gpt-6-astra' with effortLevel 'medium'). Omit to leave it on the app-wide default — unlike `model` there is no inherit-from-caller mode. Levels above the model's ceiling are clamped down (Claude models stop at max; only some Codex models reach ultra). Use a lower level for mechanical work and a higher one for hard reasoning.",
+        },
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another project workspace to spawn the session into (requires shared Workspace Root Group or Cross-Project Session Access permission). Omit to spawn in the current workspace.",
         },
       },
       required: ["prompt"],
@@ -537,7 +556,11 @@ export async function dispatchMetaAgentTool(
 
   switch (toolName) {
     case "list_worktrees":
-      return toolFns.listWorktrees(aiSessionId, effectiveWorkspaceId);
+      return toolFns.listWorktrees(
+        aiSessionId,
+        effectiveWorkspaceId,
+        typeof args?.workspacePath === "string" ? args.workspacePath : undefined
+      );
     case "create_session":
       return toolFns.createSession(aiSessionId, effectiveWorkspaceId, (args ?? {}) as CreateSessionArgs);
     case "spawn_session":

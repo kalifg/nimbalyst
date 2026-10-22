@@ -60,6 +60,7 @@ export function projectSessionList(
       tags: (entry as any).tags || undefined,
       // Linked tracker item IDs
       linkedTrackerItemIds: (entry as any).linkedTrackerItemIds || undefined,
+      linkedPullRequests: (entry as any).linkedPullRequests || undefined,
       metadata: {},
     };
   });

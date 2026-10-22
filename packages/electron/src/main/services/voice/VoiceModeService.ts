@@ -1,5 +1,6 @@
 import { claimDesktopVoiceEvent, type DesktopVoiceClaim } from './mobileVoiceEvents';
 import { voicePresentationAuthority, registerDesktopVoicePresence } from './voicePresentationAuthority';
+import { refuseVoiceWorktreeCommit } from './voiceWorktreeCommit';
 import { getLocalHostDeviceId } from '../ai/sessionHostAttribution';
 import { VoiceStartupTiming } from '../../../shared/voiceStartupTiming';
 import { getProviderCredentials } from '../credentials/providerCredentials';
@@ -1065,6 +1066,8 @@ export function initVoiceModeService() {
               answer: params.answer,
             });
 
+            const worktreeRefusal = await refuseVoiceWorktreeCommit(currentSessionId(), params);
+            if (worktreeRefusal) return { success: false, error: worktreeRefusal };
             let response: any;
             if (params.promptType === 'ask_user_question_request') {
               // AskUserQuestion expects { answers: { questionText: answerText } }.

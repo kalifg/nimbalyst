@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Cursor Agent sessions can use Nimbalyst tools and update their session phase.
+- Sessions can work across repositories in a Workspace Root Group, or in other local projects you allow, including commits and session control.
+- Commit proposals can target another worktree of the same repository.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -18,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Cursor Agent shows how full the context window is when the model name states its size.
+- Quick Open stops indexing a folder after 200,000 files so a home-sized workspace stays usable.
+- A running commit is no longer interrupted by a follow-up from a coordinating session.
 
 ### Removed
 <!-- Removed features go here -->

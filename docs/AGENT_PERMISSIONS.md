@@ -119,20 +119,17 @@ Even read access to files outside your project can be dangerous:
 
 The agent will ask before accessing any path outside the project, giving you a chance to review.
 
-## Additional Directories
+## Additional Directories, Workspace Root Groups & Cross-Project Sessions
 
-If you need the agent to access files outside the workspace, you can explicitly grant access:
+If you need the agent to access files, commit changes across multiple repositories, or coordinate sessions outside the workspace, you can configure:
 
-1. Open Settings > Agent Permissions
-2. Click "Add Directory"
-3. Choose between:
-  - **Read** - Agent can read files but not modify
-  - **Write** - Agent can read and write files
-
-This is useful for:
-- Shared configuration directories
-- Monorepo setups where you want to reference other packages
-- External dependency directories
+1. **Workspace Root Groups (`Settings > Application > Agent Features`)**:
+   - Define a parent directory (e.g. `~/src/ChessCom`) that groups multiple repositories.
+   - Projects inside a Root Group can automatically share filesystem access, multi-repo git commit rights (at any nesting depth under the root), cross-project session control, and workspace trust inheritance.
+2. **Global Default Accessible Directories (`Settings > Application > Agent Features`)**:
+   - Directories that all projects can access by default (such as `~`), with a per-directory **Allow Git Commits** toggle. Sensitive credential paths (`~/.ssh`, `~/.aws`, etc.) remain protected.
+3. **Project Additional Directories & Cross-Project Session Access (`Settings > Project > Agent Permissions`)**:
+   - Add project-specific directories or parent roots, toggle **Allow Git Commits** per directory, and choose whether sessions in the project are isolated, scoped to their Root Group & selected projects, or allowed across all local projects.
 
 ## URL Patterns
 

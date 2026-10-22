@@ -28,9 +28,9 @@ export async function getSessionStatusRow(sessionId: string, workspaceId: string
 
 export async function getSpawnedSessionRows(metaSessionId: string, workspaceId: string): Promise<any[]> {
   const { rows } = await databaseWorker.query<any>(
-    `SELECT id, title, provider, model, status, last_activity, created_at, updated_at, worktree_id, agent_role, created_by_session_id
+    `SELECT id, workspace_id, title, provider, model, status, last_activity, created_at, updated_at, worktree_id, agent_role, created_by_session_id
        FROM ai_sessions
-       WHERE workspace_id = $1
+       WHERE (workspace_id = $1 OR created_by_session_id = $2)
          AND created_by_session_id = $2
          AND (is_archived = FALSE OR is_archived IS NULL)
        ORDER BY created_at DESC`,

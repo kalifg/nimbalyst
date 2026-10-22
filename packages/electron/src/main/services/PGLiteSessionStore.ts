@@ -600,6 +600,7 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
       if (metadata.agentRole !== undefined) pushUpdate('agent_role =', metadata.agentRole);
       if (metadata.createdBySessionId !== undefined) pushUpdate('created_by_session_id =', metadata.createdBySessionId ?? null);
       if (metadata.workspaceId !== undefined) pushUpdate('workspace_id =', metadata.workspaceId);
+      if (metadata.worktreeId !== undefined) pushUpdate('worktree_id =', metadata.worktreeId ?? null);
       if (metadata.filePath !== undefined) pushUpdate('file_path =', metadata.filePath ?? null);
       if (metadata.providerConfig !== undefined) pushUpdate('provider_config =', metadata.providerConfig ?? null);
       if (metadata.providerSessionId !== undefined) pushUpdate('provider_session_id =', metadata.providerSessionId ?? null);
@@ -927,7 +928,8 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
           tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
           // Linked tracker item IDs from metadata JSONB
           linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
-        } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[] };
+          linkedPullRequests: Array.isArray(metadata.linkedPullRequests) ? metadata.linkedPullRequests : undefined,
+        } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[]; linkedPullRequests?: Array<{ remote: string; number: number; url?: string }> };
       });
     },
 

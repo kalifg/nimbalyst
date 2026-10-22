@@ -87,12 +87,21 @@ vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn()
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 // `workspaceDetection` imports this module too; give it the whole surface it
 // reads so the real path-identity logic can run unmocked.
+const rootGroups: Array<{
+  path: string;
+  allowFilesystemAccess: boolean;
+  allowGitCommits: boolean;
+  allowCrossProjectSessions: boolean;
+}> = [];
 vi.mock('../../utils/store', () => ({
   getDefaultAIModel: () => null,
   getAgentPermissions: () => ({}),
   getAttachedFolders: () => [],
   getRecentItems: () => [],
   setWorkspaceTrusted: vi.fn(),
+  getWorkspaceRootGroups: () => rootGroups,
+  getDefaultCrossProjectSessionMode: () => 'root-groups-and-allowlist',
+  getProjectCrossProjectSessionAccess: () => ({ mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] }),
 }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 /** Worktree rows the service is allowed to find, keyed by id. */
@@ -241,6 +250,7 @@ describe('MetaAgentService workspace-alias resolution (#1551)', () => {
 
   beforeEach(() => {
     clearWorktreeIdentityCache();
+    rootGroups.length = 0;
     sentToRenderer.length = 0;
     worktreeRows.clear();
     worktreeListKeys.length = 0;
@@ -515,5 +525,38 @@ describe('MetaAgentService workspace-alias resolution (#1551)', () => {
 
     expect(result.sessionId).toBeTruthy();
     expect(createdWorkspaceIds()).toEqual([caseVariant]);
+  });
+
+  it('allows spawning, creating, and inspecting sessions in another project when both share a Workspace Root Group', async () => {
+    rootGroups.push({
+      path: fixture.tmpRoot,
+      allowFilesystemAccess: true,
+      allowGitCommits: true,
+      allowCrossProjectSessions: true,
+    });
+
+    vi.mocked(AISessionsRepository.get).mockImplementation(async (id: string) => {
+      if (id === 'parent') return sessionRow({ id: 'parent', workspacePath: fixture.alias });
+      if (id === 'other-session') return sessionRow({ id: 'other-session', title: 'Other Project Session', workspacePath: fixture.unrelated });
+      return null;
+    });
+
+    const spawned = JSON.parse(
+      await service.spawnSession('parent', fixture.canonical, {
+        prompt: CHILD_PROMPT,
+        workspacePath: fixture.unrelated,
+      }),
+    );
+
+    expect(spawned.sessionId).toBeTruthy();
+    expect(spawned.isolated).toBe(true);
+    expect(createdWorkspaceIds()).toEqual([fixture.unrelated]);
+
+    dbQuery.mockResolvedValue({
+      rows: [{ id: 'other-session', status: 'running', title: 'Other Project Session', provider: 'claude-code' }],
+    });
+    const status = JSON.parse(await service.getSessionStatusJson('other-session', fixture.canonical));
+    expect(status.sessionId).toBe('other-session');
+    expect(dbQuery.mock.calls.at(-1)?.[1]).toEqual(['other-session', fixture.unrelated]);
   });
 });

@@ -18,6 +18,10 @@ import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStat
 import { getDefaultAIModel } from '../utils/store';
 import { resolveStoredWorkspaceId, sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
+  canAccessProjectSessions,
+  resolveTargetWorkspaceForSessionTool,
+} from './sessionAccessPolicy';
+import {
   assertChildSpawnCapacity,
   getSessionStatusRow as querySessionStatusRow,
   getSpawnedSessionRows,
@@ -91,6 +95,12 @@ interface CreateChildSessionArgs {
    * value is NOT inherited from the caller.
    */
   effortLevel?: string;
+  /**
+   * Optional target workspace path when creating a session in another
+   * accessible project (requires Workspace Root Group or Cross-Project Session
+   * Access permission).
+   */
+  workspacePath?: string;
 }
 
 /**
@@ -163,6 +173,11 @@ interface SpawnSessionArgs {
    * `model` there is no inherit-from-caller mode.
    */
   effortLevel?: string;
+  /**
+   * Optional target project workspace path to spawn the session into. Must be
+   * authorized by a shared Workspace Root Group or Cross-Project Session Access.
+   */
+  workspacePath?: string;
 }
 
 interface NotifyUserArgs {
@@ -265,8 +280,8 @@ export class MetaAgentService {
       startExtensionSessionService(aiService);
 
       setMetaAgentToolFns({
-        listWorktrees: (metaSessionId, workspaceId) =>
-          this.listWorktreesJson(metaSessionId, workspaceId),
+        listWorktrees: (metaSessionId, workspaceId, targetWorkspacePath) =>
+          this.listWorktreesJson(metaSessionId, workspaceId, targetWorkspacePath),
         createSession: (metaSessionId, workspaceId, args) =>
           this.createChildSession(metaSessionId, workspaceId, args),
         spawnSession: (callerSessionId, workspaceId, args) =>
@@ -528,7 +543,12 @@ export class MetaAgentService {
     // the dispatcher canonicalized to: a child filed under a spelling no window
     // is open on is created and then never started (#1551). An orphaned caller
     // falls back to the caller's own key, as before.
-    const workspaceKey = resolveStoredWorkspaceId(callerWorkspacePath, workspaceId);
+    // When args.workspacePath explicitly targets another project, validate via
+    // cross-project session access policy and file the child under that project.
+    const callerKey = resolveStoredWorkspaceId(callerWorkspacePath, workspaceId);
+    const workspaceKey = args.workspacePath?.trim()
+      ? resolveTargetWorkspaceForSessionTool(callerKey, args.workspacePath)
+      : callerKey;
 
     const defaultModel =
       parentModel
@@ -741,9 +761,15 @@ export class MetaAgentService {
 
     // The parent's stored spelling is the one the window and every sibling are
     // registered under; keep writing that (#1551).
-    const workspaceKey = resolveStoredWorkspaceId(parent.workspacePath, workspaceId);
+    const callerWorkspaceKey = resolveStoredWorkspaceId(parent.workspacePath, workspaceId);
+    const targetWorkspaceKey = args.workspacePath?.trim()
+      ? resolveTargetWorkspaceForSessionTool(callerWorkspaceKey, args.workspacePath)
+      : callerWorkspaceKey;
+    const isCrossProject = !sameWorkspaceIdentity(targetWorkspaceKey, callerWorkspaceKey);
 
-    const isolated = args.isolated === true;
+    // A session spawned into a different project cannot share a workstream
+    // container or git worktree with the caller in the caller's project.
+    const isolated = args.isolated === true || isCrossProject;
     const notifyOnComplete = args.notifyOnComplete === true;
 
     // Sibling mode: resolve (or create) a workstream container so the new
@@ -754,18 +780,19 @@ export class MetaAgentService {
     let workstreamId: string | null = null;
     let promotedParent = false;
     if (!isolated) {
-      const resolved = await this.resolveOrCreateWorkstream(parent, workspaceKey);
+      const resolved = await this.resolveOrCreateWorkstream(parent, callerWorkspaceKey);
       workstreamId = resolved.workstreamId;
       promotedParent = resolved.promotedParent;
     }
 
-    // Inherit the caller's worktree by default. spawn_session means "continue
-    // work in the same checkout I'm in"; without this, a child created from a
-    // worktree-resident parent silently lands in the project root and any edits
-    // it makes go to the wrong tree. Skip inheritance only when the caller
+    // Inherit the caller's worktree by default when spawning in the same project.
+    // spawn_session means "continue work in the same checkout I'm in"; without
+    // this, a child created from a worktree-resident parent silently lands in
+    // the project root and any edits it makes go to the wrong tree. Skip
+    // inheritance when spawning into a different project or when the caller
     // explicitly asked for a brand-new worktree (useWorktree=true).
     const inheritedWorktreeId =
-      !args.useWorktree && parent.worktreeId ? parent.worktreeId : undefined;
+      !isCrossProject && !args.useWorktree && parent.worktreeId ? parent.worktreeId : undefined;
 
     // Resolve effective model: explicit `model` wins; otherwise `inheritModel`
     // copies the caller's model so the new session keeps the same provider/model
@@ -774,13 +801,14 @@ export class MetaAgentService {
     const effectiveModel =
       args.model ?? (args.inheritModel ? parent.model ?? undefined : undefined);
 
-    const childResult = await this.createChildSessionInternal(parentSessionId, workspaceKey, {
+    const childResult = await this.createChildSessionInternal(parentSessionId, callerWorkspaceKey, {
       title: args.title,
       prompt: args.prompt,
       useWorktree: !!args.useWorktree,
       worktreeId: inheritedWorktreeId,
       model: effectiveModel,
       effortLevel: args.effortLevel,
+      workspacePath: isCrossProject ? targetWorkspaceKey : undefined,
       parentSessionIdOverride: workstreamId,
       // Default is fire-and-forget: kicking off work in a fresh session is the
       // common /launch-new-session use case (escape a long parent context).
@@ -863,7 +891,11 @@ export class MetaAgentService {
     return { workstreamId, promotedParent: true };
   }
 
-  private async listWorktreesJson(metaSessionId: string, workspaceId: string): Promise<string> {
+  private async listWorktreesJson(
+    metaSessionId: string,
+    workspaceId: string,
+    targetWorkspacePath?: string,
+  ): Promise<string> {
     const db = getDatabase();
     if (!db) {
       throw new Error('Database not initialized');
@@ -872,7 +904,10 @@ export class MetaAgentService {
     // Worktree rows are keyed by the project as opened, which a canonicalized
     // or case-variant caller path cannot be turned back into on its own (#1551);
     // the caller's own session row is what still knows that spelling.
-    const workspaceKey = (await this.resolveSessionWorkspaceKey(metaSessionId, workspaceId)) ?? workspaceId;
+    const callerKey = (await this.resolveSessionWorkspaceKey(metaSessionId, workspaceId)) ?? workspaceId;
+    const workspaceKey = targetWorkspacePath?.trim()
+      ? resolveTargetWorkspaceForSessionTool(callerKey, targetWorkspacePath)
+      : callerKey;
     const worktreeStore = createWorktreeStore(db);
     const worktrees = await worktreeStore.list(workspaceKey);
     const summaries = await Promise.all(
@@ -933,6 +968,19 @@ export class MetaAgentService {
     return JSON.stringify(data, null, 2);
   }
 
+  private resolveAuthorizedSessionWorkspaceKey(
+    sessionWorkspacePath: string | null | undefined,
+    callerWorkspaceId: string,
+  ): string {
+    if (!sessionWorkspacePath) {
+      return callerWorkspaceId;
+    }
+    if (sameWorkspaceIdentity(sessionWorkspacePath, callerWorkspaceId)) {
+      return resolveStoredWorkspaceId(sessionWorkspacePath, callerWorkspaceId);
+    }
+    return sessionWorkspacePath;
+  }
+
   private async listQueuedPromptsJson(
     sessionId: string,
     workspaceId: string,
@@ -943,7 +991,7 @@ export class MetaAgentService {
     }
 
     const session = await AISessionsRepository.get(sessionId);
-    if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+    if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
       throw new Error(`Session ${sessionId} not found`);
     }
 
@@ -998,12 +1046,13 @@ export class MetaAgentService {
     }
 
     const session = await AISessionsRepository.get(sessionId);
-    if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+    if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
       throw new Error(`Session ${sessionId} not found`);
     }
 
-    // Validated by the guard above; this hands the same stored key back verbatim.
-    const sessionWorkspaceKey = resolveStoredWorkspaceId(session.workspacePath, workspaceId);
+    // Validated by the guard above; preserves stored spelling for same-workspace
+    // aliases and uses the target session's own workspace key for cross-project calls.
+    const sessionWorkspaceKey = this.resolveAuthorizedSessionWorkspaceKey(session.workspacePath, workspaceId);
     const normalizedPrompt = prompt.trim();
     const shouldBypassExecution = this.shouldBypassChildAgentExecutionForTests();
     const statusRow = await this.getSessionStatusRow(sessionId, sessionWorkspaceKey);
@@ -1048,12 +1097,15 @@ export class MetaAgentService {
     let processingTriggered = idleEnoughToDrive;
     let interrupted = false;
     let interruptMethod: string | null = null;
+    let interruptDeferred: string | null = null;
     let driveOutcome: string | null = null;
 
     if (shouldInterrupt) {
       const result = await this.aiService.interruptCurrentTurn(sessionId);
       interrupted = result.success;
       interruptMethod = result.method ?? null;
+      // #1682: mid-commit, the interrupt waits for the commit call and then runs.
+      interruptDeferred = result.deferred ?? null;
       // The drive runs even when the interrupt found no live provider: a session
       // that only nominally reports running has nothing else coming to trigger it.
       //
@@ -1081,6 +1133,7 @@ export class MetaAgentService {
       interrupted,
       ...(interruptMethod ? { interruptMethod } : {}),
       ...(interruptSkippedReason ? { interruptSkippedReason } : {}),
+      ...(interruptDeferred ? { interruptDeferred } : {}),
       ...(driveOutcome ? { driveOutcome } : {}),
     }, null, 2);
   }
@@ -1122,7 +1175,7 @@ export class MetaAgentService {
 
     const targetSessionId = args.sessionId?.trim() || callerSessionId;
     const session = await AISessionsRepository.get(targetSessionId);
-    if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+    if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
       throw new Error(`Session ${targetSessionId} not found`);
     }
 
@@ -1138,7 +1191,7 @@ export class MetaAgentService {
       body: boundedBody,
       kind: 'agent-complete',
       sessionId: targetSessionId,
-      workspacePath: resolveStoredWorkspaceId(session.workspacePath, workspaceId),
+      workspacePath: this.resolveAuthorizedSessionWorkspaceKey(session.workspacePath, workspaceId),
       sourceLabel,
       provider: 'agent',
       bypassFocusCheck: args.bypassFocusCheck === true,
@@ -1184,7 +1237,7 @@ export class MetaAgentService {
     }
 
     const session = await AISessionsRepository.get(args.sessionId);
-    if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+    if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
       throw new Error(`Session ${args.sessionId} not found`);
     }
 
@@ -1222,7 +1275,8 @@ export class MetaAgentService {
 
     const sessions: Array<Record<string, unknown>> = [];
     for (const row of rows) {
-      const data = await this.buildSessionResultData(row.id, workspaceKey, {
+      const rowWorkspaceKey = row.workspace_id || workspaceKey;
+      const data = await this.buildSessionResultData(row.id, rowWorkspaceKey, {
         title: row.title || 'Untitled Session',
         provider: row.provider,
         model: row.model || null,
@@ -1246,6 +1300,9 @@ export class MetaAgentService {
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
         worktreeId: data.worktreeId || null,
+        ...(row.workspace_id && !sameWorkspaceIdentity(row.workspace_id, workspaceKey)
+          ? { workspacePath: row.workspace_id }
+          : {}),
       });
     }
 
@@ -1464,6 +1521,7 @@ export class MetaAgentService {
     let sessionWorktreeId: string | null;
     let sessionToolScope: string | null = null;
 
+    let effectiveSessionWorkspace = workspaceId;
     if (prefetchedSession) {
       sessionTitle = prefetchedSession.title;
       sessionProvider = prefetchedSession.provider;
@@ -1475,10 +1533,11 @@ export class MetaAgentService {
       sessionWorktreeId = prefetchedSession.worktreeId;
     } else {
       const session = await AISessionsRepository.get(sessionId);
-      if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+      if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
         throw new Error(`Session ${sessionId} not found`);
       }
-      const statusRow = await this.getSessionStatusRow(sessionId, resolveStoredWorkspaceId(session.workspacePath, workspaceId));
+      effectiveSessionWorkspace = this.resolveAuthorizedSessionWorkspaceKey(session.workspacePath, workspaceId);
+      const statusRow = await this.getSessionStatusRow(sessionId, effectiveSessionWorkspace);
       sessionTitle = session.title || 'Untitled Session';
       sessionProvider = session.provider;
       sessionModel = session.model || null;
@@ -1504,7 +1563,7 @@ export class MetaAgentService {
       // times. Consumers here want the set of files touched -- collapse to
       // unique paths, keeping first-edit order.
       editedFiles = [
-        ...new Set(fileLinks.map((file: any) => this.stripWorkspacePath(file.filePath, workspaceId))),
+        ...new Set(fileLinks.map((file: any) => this.stripWorkspacePath(file.filePath, effectiveSessionWorkspace))),
       ];
     } catch {
       editedFiles = [];
@@ -1677,10 +1736,10 @@ export class MetaAgentService {
       return null;
     }
     const session = await AISessionsRepository.get(sessionId);
-    if (!session || !sameWorkspaceIdentity(session.workspacePath, workspaceId)) {
+    if (!session || !canAccessProjectSessions(workspaceId, session.workspacePath)) {
       return null;
     }
-    return resolveStoredWorkspaceId(session.workspacePath, workspaceId);
+    return this.resolveAuthorizedSessionWorkspaceKey(session.workspacePath, workspaceId);
   }
 
   private async ensurePlanTrackerItem(workspaceId: string, sessionId: string, result: SessionResultData): Promise<void> {
