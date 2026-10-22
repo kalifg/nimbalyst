@@ -171,6 +171,9 @@ exports.default = async function(context) {
   validateBundledExtensions(resourcesDir);
   validatePackagedTutorialProject(resourcesDir);
   stampBuildPatches(resourcesDir);
+  if (process.env.NIMBALYST_BUILD_PATCHES_FILE) {
+    fs.cpSync(path.join(__dirname, '../../../scripts/local-mods'), path.join(resourcesDir, 'local-mods'), { recursive: true, filter: source => !source.endsWith('.test.mjs') });
+  }
 
   console.log('AfterPack: Complete');
 };

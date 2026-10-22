@@ -1,3 +1,4 @@
+import { withLocalModWork, assertLocalModWorkAllowed } from './localModHandoff';
 /**
  * TerminalSessionManager - Manages PTY processes for terminal sessions
  *
@@ -766,7 +767,7 @@ export class TerminalSessionManager {
    * @param terminalId Unique terminal identifier
    * @param options Terminal options including workspacePath for store lookups
    */
-  async createTerminal(terminalId: string, options: TerminalOptions = {}): Promise<void> {
+  createTerminal = withLocalModWork(async (terminalId: string, options: TerminalOptions = {}): Promise<void> => {
     // If terminal already exists, just return
     if (this.terminals.has(terminalId)) {
       console.log(`[TerminalSessionManager] Terminal ${terminalId} already exists`);
@@ -857,7 +858,7 @@ export class TerminalSessionManager {
     };
 
     await this.registerTerminalProcess(terminalId, terminalProcess);
-  }
+  });
 
   /**
    * Wire a freshly-spawned PTY-backed terminal into the manager: stream output
@@ -955,7 +956,7 @@ export class TerminalSessionManager {
    * @param terminalId Nimbalyst session id (allocated BEFORE launch so the
    *   sessionId-bearing MCP config reaches the CLI — see ClaudeCliSessionLauncher).
    */
-  async createClaudeCliTerminal(
+  createClaudeCliTerminal = withLocalModWork(async (
     terminalId: string,
     options: {
       cwd: string;
@@ -976,7 +977,7 @@ export class TerminalSessionManager {
        */
       onExit?: (exitCode: number) => void;
     }
-  ): Promise<void> {
+  ): Promise<void> => {
     if (this.terminals.has(terminalId)) {
       console.log(`[TerminalSessionManager] Claude CLI terminal ${terminalId} already exists`);
       return;
@@ -1063,7 +1064,7 @@ export class TerminalSessionManager {
     }
 
     await this.registerTerminalProcess(terminalId, terminalProcess);
-  }
+  });
 
   /**
    * Check if a terminal exists and is active
@@ -1124,7 +1125,12 @@ export class TerminalSessionManager {
   /**
    * Write data to a terminal (user input)
    */
+  getLocalModBusyTerminalCount(): number {
+    return [...this.terminals.values()].filter(t => t.isCommandRunning !== false).length;
+  }
+
   writeToTerminal(sessionId: string, data: string): void {
+    assertLocalModWorkAllowed();
     const terminal = this.terminals.get(sessionId);
     if (terminal) {
       terminal.pty.write(data);

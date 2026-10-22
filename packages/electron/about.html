@@ -364,6 +364,7 @@
 
       <section class="about-build-patches" id="build-patches" hidden>
         <p class="about-build-patches-title">kalifg mods <span class="about-build-patches-base" id="build-patches-base"></span></p>
+        <button id="manage-local-mods" style="margin:12px 0;padding:8px 14px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer">Manage mods</button>
         <ul id="build-patches-list"></ul>
       </section>
 
@@ -387,6 +388,10 @@
     </div>
 
     <script>
+      document.getElementById("manage-local-mods").addEventListener("click", async () => {
+        try { await window.electronAPI.openLocalMods(); window.close(); }
+        catch (error) { document.getElementById("manage-local-mods").textContent = error.message; }
+      });
       // Apply theme from main window
       window.electronAPI?.onThemeChange((theme) => {
         const body = document.body;

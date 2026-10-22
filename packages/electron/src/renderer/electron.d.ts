@@ -356,6 +356,9 @@ interface ElectronAPI {
   getResolvedThemeSync: () => string;
   getThemeBackgroundColorSync: () => string | null;
   getAppVersion: () => Promise<string>;
+  localModsState: () => Promise<import('../shared/localMods').ModQueueState>;
+  localModsCommand: (command: import('../shared/localMods').ModCommand) => Promise<import('../shared/localMods').ModQueueState>;
+  openLocalMods: () => Promise<void>;
   getBuildPatches: () => Promise<import('../shared/buildPatches').BuildPatches | null>;
   setTheme: (theme: string) => Promise<void>;
 

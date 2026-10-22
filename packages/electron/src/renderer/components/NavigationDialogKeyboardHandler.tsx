@@ -10,6 +10,8 @@
 import React, { useEffect, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useNavigationDialogs } from '../dialogs';
+import { dialogRef } from '../contexts/DialogContext';
+import { DIALOG_IDS } from '../dialogs/registry';
 import { openNavigationDialogRequestAtom } from '../store/atoms/appCommands';
 import { workspaceHasTeamAtom } from '../store/atoms/collabDocuments';
 import type { UnifiedQuickOpenData } from '../dialogs/navigation';
@@ -125,6 +127,10 @@ export function NavigationDialogKeyboardHandler({
   useEffect(() => {
     if (!openNavigationDialogRequest) return;
     const dialogId = openNavigationDialogRequest.dialogId;
+    if (dialogId === DIALOG_IDS.LOCAL_MOD_QUEUE) {
+      dialogRef.current?.open(DIALOG_IDS.LOCAL_MOD_QUEUE, {});
+      return;
+    }
 
     let initialTab: UnifiedQuickOpenTab;
     switch (dialogId) {
