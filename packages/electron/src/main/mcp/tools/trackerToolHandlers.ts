@@ -48,7 +48,16 @@ import {
   type BlockerVisibilityScope,
   type ProjectedBlockerRef,
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/trackerBlockerVisibility';
-import { trackerItemToRecord } from '@nimbalyst/runtime/core/TrackerRecord';
+import {
+  trackerItemToRecord,
+  type LinkedPullRequest,
+} from '@nimbalyst/runtime/core/TrackerRecord';
+import {
+  buildPrUrl,
+  getRecordPrReferences,
+  parsePrUrl,
+  type PrReference,
+} from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import { getRecordStatus, getRecordTitle, resolveRoleFieldName } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerRecordAccessors';
 import { buildTrackerRadar, getRecentTeammateActivity } from '@nimbalyst/tracker-core';
 import { getVisibleTrackerLinkedSessions, shouldPersistTrackerLinkedSessions } from '../../../shared/trackerSessionLinks';
@@ -66,6 +75,10 @@ import {
   resolveTrackerItemFromDocumentService,
   resolveTrackerRowByReference,
 } from './trackerToolItemAccess';
+import {
+  hasCrossProjectAccessConfigured,
+  resolveTargetWorkspaceForSessionTool,
+} from '../../services/sessionAccessPolicy';
 import { handleTrackerPublicationUpdate } from './trackerPublicationTool';
 import { prepareTrackerUpdateInput } from './trackerToolUpdateInput';
 import { handleGithubIssueOverlayCreate } from './githubIssueOverlayTool';
@@ -185,6 +198,258 @@ export function readLinkedTrackerItemIds(rawMetadata: unknown): string[] {
       ? JSON.parse(rawMetadata)
       : (rawMetadata as Record<string, any>) ?? {};
   return Array.isArray(metadata?.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : [];
+}
+
+/**
+ * Parse a flexible Pull Request reference (GitHub URL, `owner/repo#123`,
+ * `owner/repo/pull/123`, `#123` with a default remote, or `{ remote, number, url? }`).
+ */
+export function parsePullRequestReference(
+  input: unknown,
+  defaultRemote?: string | null,
+): LinkedPullRequest | null {
+  if (input === null || input === undefined) return null;
+
+  if (typeof input === 'object' && !Array.isArray(input)) {
+    const obj = input as Record<string, unknown>;
+    if (typeof obj.url === 'string') {
+      const fromUrl = parsePrUrl(obj.url);
+      if (fromUrl) {
+        return {
+          remote: fromUrl.remote,
+          number: fromUrl.number,
+          url: buildPrUrl(fromUrl.remote, fromUrl.number),
+        };
+      }
+    }
+    const rawRemote =
+      typeof obj.remote === 'string' && obj.remote.trim()
+        ? obj.remote.trim().toLowerCase()
+        : defaultRemote?.trim().toLowerCase() || '';
+    const num = typeof obj.number === 'number' ? obj.number : Number(obj.number);
+    if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(rawRemote) && Number.isInteger(num) && num > 0) {
+      return {
+        remote: rawRemote,
+        number: num,
+        url:
+          typeof obj.url === 'string' && obj.url.trim()
+            ? obj.url.trim()
+            : buildPrUrl(rawRemote, num),
+      };
+    }
+    return null;
+  }
+
+  if (typeof input === 'number' && Number.isInteger(input) && input > 0 && defaultRemote) {
+    const remote = defaultRemote.trim().toLowerCase();
+    if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(remote)) {
+      return {
+        remote,
+        number: input,
+        url: buildPrUrl(remote, input),
+      };
+    }
+    return null;
+  }
+
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const fromUrl = parsePrUrl(trimmed);
+  if (fromUrl) {
+    return {
+      remote: fromUrl.remote,
+      number: fromUrl.number,
+      url: buildPrUrl(fromUrl.remote, fromUrl.number),
+    };
+  }
+
+  const repoHashMatch = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\/pull\/)(\d+)$/.exec(trimmed);
+  if (repoHashMatch) {
+    const remote = repoHashMatch[1].toLowerCase();
+    const num = Number(repoHashMatch[2]);
+    if (Number.isInteger(num) && num > 0) {
+      return {
+        remote,
+        number: num,
+        url: buildPrUrl(remote, num),
+      };
+    }
+  }
+
+  const localNumMatch = /^#?(\d+)$/.exec(trimmed);
+  if (localNumMatch && defaultRemote) {
+    const remote = defaultRemote.trim().toLowerCase();
+    const num = Number(localNumMatch[1]);
+    if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(remote) && Number.isInteger(num) && num > 0) {
+      return {
+        remote,
+        number: num,
+        url: buildPrUrl(remote, num),
+      };
+    }
+  }
+
+  return null;
+}
+
+export function normalizePullRequestReferences(
+  raw: unknown,
+  defaultRemote?: string | null,
+): LinkedPullRequest[] {
+  const candidates = Array.isArray(raw) ? raw : raw !== undefined && raw !== null ? [raw] : [];
+  const seen = new Set<string>();
+  const out: LinkedPullRequest[] = [];
+  for (const entry of candidates) {
+    const parsed = parsePullRequestReference(entry, defaultRemote);
+    if (!parsed) continue;
+    const key = `${parsed.remote}#${parsed.number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(parsed);
+  }
+  return out;
+}
+
+export function readLinkedPullRequests(rawMetadata: unknown): LinkedPullRequest[] {
+  const metadata =
+    typeof rawMetadata === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(rawMetadata);
+          } catch {
+            return {};
+          }
+        })()
+      : (rawMetadata as Record<string, any>) ?? {};
+  return normalizePullRequestReferences(metadata?.linkedPullRequests);
+}
+
+export async function linkPullRequestToSession(
+  sessionId: string,
+  prRef: LinkedPullRequest,
+): Promise<boolean> {
+  const { getDatabase } = await import('../../database/initialize');
+  const db = getDatabase();
+  const sessionResult = await db.query<any>(
+    `SELECT metadata FROM ai_sessions WHERE id = $1`,
+    [sessionId],
+  );
+  if (sessionResult.rows.length === 0) return false;
+  const normalized = parsePullRequestReference(prRef);
+  if (!normalized) return false;
+  const existing = readLinkedPullRequests(sessionResult.rows[0].metadata);
+  if (existing.some((r) => r.remote === normalized.remote && r.number === normalized.number)) {
+    return false;
+  }
+  const next = [...existing, normalized];
+  await db.query(
+    `UPDATE ai_sessions SET metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb WHERE id = $2`,
+    [JSON.stringify({ linkedPullRequests: next }), sessionId],
+  );
+  return true;
+}
+
+export async function unlinkPullRequestFromSession(
+  sessionId: string,
+  prRef: { remote: string; number: number },
+): Promise<boolean> {
+  const { getDatabase } = await import('../../database/initialize');
+  const db = getDatabase();
+  const sessionResult = await db.query<any>(
+    `SELECT metadata FROM ai_sessions WHERE id = $1`,
+    [sessionId],
+  );
+  if (sessionResult.rows.length === 0) return false;
+  const targetRemote = prRef.remote.trim().toLowerCase();
+  const targetNum = Number(prRef.number);
+  const existing = readLinkedPullRequests(sessionResult.rows[0].metadata);
+  const next = existing.filter(
+    (r) => !(r.remote === targetRemote && r.number === targetNum),
+  );
+  if (next.length === existing.length) return false;
+  const patch = next.length > 0 ? { linkedPullRequests: next } : {};
+  await db.query(
+    `UPDATE ai_sessions
+     SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'linkedPullRequests') || $1::jsonb
+     WHERE id = $2`,
+    [JSON.stringify(patch), sessionId],
+  );
+  return true;
+}
+
+export async function linkPullRequestToTrackerItem(
+  trackerRowId: string,
+  prRef: LinkedPullRequest,
+): Promise<boolean> {
+  const { getDatabase } = await import('../../database/initialize');
+  const db = getDatabase();
+  const normalized = parsePullRequestReference(prRef);
+  if (!normalized) return false;
+  const trackerResult = await db.query<any>(
+    `SELECT data FROM tracker_items WHERE id = $1`,
+    [trackerRowId],
+  );
+  if (trackerResult.rows.length === 0) return false;
+  const data =
+    typeof trackerResult.rows[0].data === 'string'
+      ? JSON.parse(trackerResult.rows[0].data)
+      : trackerResult.rows[0].data || {};
+  const existing = normalizePullRequestReferences(
+    readStoredFieldValue(data, 'linkedPullRequests') ?? data.linkedPullRequests,
+  );
+  if (existing.some((r) => r.remote === normalized.remote && r.number === normalized.number)) {
+    return false;
+  }
+  const next = [...existing, normalized];
+  data.linkedPullRequests = next;
+  writeStoredFieldValue(data, 'linkedPullRequests', next);
+  await db.query(
+    `UPDATE tracker_items SET data = $1, updated = NOW() WHERE id = $2`,
+    [JSON.stringify(data), trackerRowId],
+  );
+  return true;
+}
+
+export async function unlinkPullRequestFromTrackerItem(
+  trackerRowId: string,
+  prRef: { remote: string; number: number },
+): Promise<boolean> {
+  const { getDatabase } = await import('../../database/initialize');
+  const db = getDatabase();
+  const trackerResult = await db.query<any>(
+    `SELECT data FROM tracker_items WHERE id = $1`,
+    [trackerRowId],
+  );
+  if (trackerResult.rows.length === 0) return false;
+  const data =
+    typeof trackerResult.rows[0].data === 'string'
+      ? JSON.parse(trackerResult.rows[0].data)
+      : trackerResult.rows[0].data || {};
+  const targetRemote = prRef.remote.trim().toLowerCase();
+  const targetNum = Number(prRef.number);
+  const existing = normalizePullRequestReferences(
+    readStoredFieldValue(data, 'linkedPullRequests') ?? data.linkedPullRequests,
+  );
+  const next = existing.filter(
+    (r) => !(r.remote === targetRemote && r.number === targetNum),
+  );
+  if (next.length === existing.length) return false;
+  if (next.length > 0) {
+    data.linkedPullRequests = next;
+    writeStoredFieldValue(data, 'linkedPullRequests', next);
+  } else {
+    delete data.linkedPullRequests;
+    if (data.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)) {
+      delete (data.customFields as Record<string, unknown>).linkedPullRequests;
+    }
+  }
+  await db.query(
+    `UPDATE tracker_items SET data = $1, updated = NOW() WHERE id = $2`,
+    [JSON.stringify(data), trackerRowId],
+  );
+  return true;
 }
 
 /**
@@ -512,14 +777,49 @@ async function notifyTrackerItemUpdated(_workspacePath: string | undefined, item
 }
 
 /** Broadcast session metadata update to all windows */
-async function notifySessionLinkedTrackerChanged(sessionId: string, linkedTrackerItemIds: string[]): Promise<void> {
+export async function notifySessionLinkedTrackerChanged(
+  sessionId: string,
+  linkedTrackerItemIds: string[],
+  linkedPullRequests?: LinkedPullRequest[],
+): Promise<void> {
   const { BrowserWindow } = await import("electron");
   const windows = BrowserWindow.getAllWindows();
   for (const win of windows) {
     if (!win.isDestroyed()) {
-      win.webContents.send("session-linked-tracker-changed", { sessionId, linkedTrackerItemIds });
+      win.webContents.send("session-linked-tracker-changed", {
+        sessionId,
+        linkedTrackerItemIds,
+        ...(linkedPullRequests !== undefined ? { linkedPullRequests } : {}),
+      });
     }
   }
+}
+
+async function resolveDefaultPrRemoteForWorkspace(workspacePath?: string): Promise<string | null> {
+  if (!workspacePath) return null;
+  try {
+    const { GitStatusService } = await import('../../services/GitStatusService');
+    const parsed = await new GitStatusService().parseGitHubRemote(workspacePath);
+    return parsed?.remote ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePullRequestReferencesInput(
+  raw: unknown,
+  workspacePath?: string,
+): Promise<LinkedPullRequest[]> {
+  if (raw === undefined || raw === null) return [];
+  const entries = Array.isArray(raw) ? raw : [raw];
+  const needsDefaultRemote = entries.some((entry) => {
+    const direct = parsePullRequestReference(entry, null);
+    return !direct;
+  });
+  const defaultRemote = needsDefaultRemote
+    ? await resolveDefaultPrRemoteForWorkspace(workspacePath)
+    : null;
+  return normalizePullRequestReferences(raw, defaultRemote);
 }
 
 export const trackerToolSchemas = [
@@ -606,6 +906,10 @@ export const trackerToolSchemas = [
           type: "boolean",
           description: "Return every stored field per item (custom fields, linked sessions/commits, source refs, origin). Off by default so results stay small; only turn it on when you actually need those extra fields, and pair it with `type`/`where` to keep the set narrow.",
         },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to another accessible project workspace whose tracker items you want to list.",
+        },
       },
     },
   },
@@ -623,6 +927,10 @@ export const trackerToolSchemas = [
         limit: {
           type: 'number',
           description: 'Maximum number of items to return (default: 50, capped at 250).',
+        },
+        workspacePath: {
+          type: 'string',
+          description: 'Optional absolute path to another accessible project workspace whose ready queue you want to inspect.',
         },
       },
     },
@@ -655,6 +963,10 @@ export const trackerToolSchemas = [
         id: {
           type: "string",
           description: "The tracker item ID or issue key (e.g. NIM-123)",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to another accessible project workspace when looking up an item in another project.",
         },
       },
       required: ["id"],
@@ -732,6 +1044,11 @@ export const trackerToolSchemas = [
           type: "string",
           description: "Linked git commit SHA",
         },
+        linkedPullRequests: {
+          type: "array",
+          items: { type: "string" },
+          description: "Pull requests linked to this item (each entry can be 'owner/repo#123', a GitHub PR URL 'https://github.com/owner/repo/pull/123', or '#123' in the target workspace's repo).",
+        },
         typeTags: {
           type: "array",
           items: { type: "string" },
@@ -744,6 +1061,10 @@ export const trackerToolSchemas = [
         linkSession: {
           type: "boolean",
           description: "If true, link the current AI session to the newly created item. Defaults to false -- creation does NOT auto-link the session.",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to another accessible project workspace to create the tracker item in.",
         },
       },
       required: ["type", "title"],
@@ -759,6 +1080,10 @@ export const trackerToolSchemas = [
         id: {
           type: "string",
           description: "The tracker item ID or issue key to update",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to another accessible project workspace when updating an item in another project.",
         },
         linkSession: {
           type: "boolean",
@@ -830,6 +1155,11 @@ export const trackerToolSchemas = [
         linkedCommitSha: {
           type: "string",
           description: "Linked git commit SHA",
+        },
+        linkedPullRequests: {
+          type: "array",
+          items: { type: "string" },
+          description: "Pull requests linked to this item (replaces existing linkedPullRequests; each entry can be 'owner/repo#123', 'https://github.com/owner/repo/pull/123', or '#123').",
         },
         typeTags: {
           type: "array",
@@ -948,39 +1278,53 @@ export const trackerToolSchemas = [
   {
     name: "tracker_link_session",
     description:
-      "Link an AI session to a tracker item. This creates a bidirectional reference between the session and the work item.\n\nBy default the link targets the current AI session. Pass sessionId to link a different session (e.g., a session id surfaced from tracker_get or tracker_list).",
+      "Link an AI session, a tracker item (task/bug/plan), and/or a Pull Request across projects.\n\nPass `trackerId` to link a session to a tracker item, `pullRequest` (e.g. 'owner/repo#123' or a GitHub PR URL) to link a session to a PR, or both to link the session, tracker item, and PR together. By default the link targets the current AI session; pass `sessionId` to link any other accessible session.",
     inputSchema: {
       type: "object" as const,
       properties: {
         trackerId: {
           type: "string",
-          description: "The tracker item ID or issue key to link",
+          description: "Optional when pullRequest is provided. The tracker item ID or issue key to link.",
+        },
+        pullRequest: {
+          type: "string",
+          description: "Optional Pull Request reference ('owner/repo#123', 'https://github.com/owner/repo/pull/123', or '#123') to link to the session (and to the tracker item if trackerId is provided).",
         },
         sessionId: {
           type: "string",
-          description: "Optional. The AI session ID to link to the tracker item. Defaults to the current session if omitted.",
+          description: "Optional. The AI session ID to link. Defaults to the current session if omitted.",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to the project workspace that owns the tracker item or PR (when linking across projects).",
         },
       },
-      required: ["trackerId"],
     },
   },
   {
     name: "tracker_unlink_session",
     description:
-      "Unlink an AI session from a tracker item. This removes the bidirectional reference from both the session and the work item.\n\nBy default the unlink targets the current AI session. Pass sessionId to unlink a different session.",
+      "Unlink an AI session from a tracker item and/or a Pull Request.\n\nBy default the unlink targets the current AI session. Pass sessionId to unlink a different session.",
     inputSchema: {
       type: "object" as const,
       properties: {
         trackerId: {
           type: "string",
-          description: "The tracker item ID or issue key to unlink",
+          description: "Optional when pullRequest is provided. The tracker item ID or issue key to unlink.",
+        },
+        pullRequest: {
+          type: "string",
+          description: "Optional Pull Request reference ('owner/repo#123', 'https://github.com/owner/repo/pull/123', or '#123') to unlink from the session (and from the tracker item if trackerId is provided).",
         },
         sessionId: {
           type: "string",
-          description: "Optional. The AI session ID to unlink from the tracker item. Defaults to the current session if omitted.",
+          description: "Optional. The AI session ID to unlink. Defaults to the current session if omitted.",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to the project workspace that owns the tracker item or PR (when unlinking across projects).",
         },
       },
-      required: ["trackerId"],
     },
   },
   {
@@ -992,7 +1336,7 @@ export const trackerToolSchemas = [
       properties: {
         filePath: {
           type: "string",
-          description: "The file path (relative to workspace) to link to this session",
+          description: "The file path (relative to workspace or absolute) to link to this session",
         },
       },
       required: ["filePath"],
@@ -1012,6 +1356,10 @@ export const trackerToolSchemas = [
         body: {
           type: "string",
           description: "Comment body (supports markdown)",
+        },
+        workspacePath: {
+          type: "string",
+          description: "Optional absolute path to another accessible project workspace that owns the tracker item.",
         },
       },
       required: ["trackerId", "body"],
@@ -1114,6 +1462,9 @@ export async function handleTrackerList(
   mode: TrackerListMode = 'list',
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     const requestedLimit = Number(args.limit);
     const limit = requestedLimit < 0
       ? 10_000
@@ -1537,7 +1888,7 @@ export async function handleTrackerList(
 }
 
 export function handleTrackerReady(
-  args: { type?: string; limit?: number },
+  args: { type?: string; limit?: number; workspacePath?: string },
   workspacePath: string | undefined,
 ): Promise<McpToolResult> {
   const requestedLimit = Number(args.limit);
@@ -1545,7 +1896,7 @@ export function handleTrackerReady(
     ? Math.min(requestedLimit, 250)
     : undefined;
   return handleTrackerList(
-    { type: args.type, limit, readiness: 'ready' },
+    { type: args.type, limit, readiness: 'ready', workspacePath: args.workspacePath },
     workspacePath,
     'ready',
   );
@@ -1636,6 +1987,9 @@ export async function handleTrackerGet(
   workspacePath?: string,
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     // Local issue keys are short-lived and reused after the server replaces
     // them. Looking one up by key can therefore return a different item than
     // the caller intended; the stable item id is the only safe fallback.
@@ -1670,6 +2024,20 @@ export async function handleTrackerGet(
         // itself one call later.
         item = all.find(candidate => candidate.issueKey === args.id
           || candidate.localKey === args.id) || null;
+      }
+    }
+
+    if (!item && workspacePath && hasCrossProjectAccessConfigured(workspacePath)) {
+      const { getDatabase } = await import("../../database/initialize");
+      const db = getDatabase();
+      if (db) {
+        const crossRow = await resolveTrackerRowByReference(db, args.id, workspacePath);
+        if (crossRow) {
+          item = rowToTrackerItem(crossRow);
+          if (crossRow.workspace) {
+            workspacePath = crossRow.workspace;
+          }
+        }
       }
     }
 
@@ -1728,6 +2096,22 @@ export async function handleTrackerGet(
       lines.push(
         `**Linked Sessions**: ${item.linkedSessions.join(", ")}`
       );
+    let prReferences: PrReference[] = normalizePullRequestReferences(
+      item.customFields?.linkedPullRequests ?? (item as any).linkedPullRequests,
+    );
+    try {
+      const fromRecord = getRecordPrReferences(trackerItemToRecord(item));
+      if (fromRecord.length > prReferences.length) {
+        prReferences = fromRecord;
+      }
+    } catch {
+      // Ignore if partial test fixture dates prevent full record conversion
+    }
+    if (prReferences.length > 0) {
+      lines.push(
+        `**Linked PRs**: ${prReferences.map((pr: PrReference) => `${pr.remote}#${pr.number}`).join(", ")}`
+      );
+    }
     // Schema-defined custom fields (e.g. github-pr's prNumber/author/branches)
     // live in customFields, not on the known-field whitelist above. Render them
     // so cold readers see them in the summary as well as the structured payload.
@@ -1746,6 +2130,7 @@ export async function handleTrackerGet(
       "activity",
       "comments",
       "linkedSessions",
+      "linkedPullRequests",
     ]);
     const displayCustomFields: Record<string, any> = {};
     if (item.customFields) {
@@ -1803,6 +2188,8 @@ export async function handleTrackerGet(
         archived: fromDbBoolean(item.archived),
         archivedAt: item.archivedAt || undefined,
         comments: item.customFields?.comments || undefined,
+        ...(prReferences.length > 0 ? { linkedPullRequests: prReferences } : {}),
+        ...(item.linkedSessions?.length ? { linkedSessions: item.linkedSessions } : {}),
         // Surface schema-defined custom fields (e.g. github-pr's prNumber) that
         // are otherwise dropped by the known-field whitelist above. Uses the
         // same internal-key filtering as the summary so the bag is clean.
@@ -1877,6 +2264,9 @@ export async function handleTrackerCreate(
   sessionId?: string | undefined
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     if (!workspacePath) {
       return {
         content: [
@@ -1985,6 +2375,12 @@ export async function handleTrackerCreate(
     if (args.reporterEmail) data[rf('reporter', 'reporterEmail')] = args.reporterEmail;
     if (args.labels?.length) data.labels = args.labels;
     if (args.linkedCommitSha) data.linkedCommitSha = args.linkedCommitSha;
+    if (args.linkedPullRequests !== undefined) {
+      const linkedPrs = await resolvePullRequestReferencesInput(args.linkedPullRequests, workspacePath);
+      if (linkedPrs.length > 0) {
+        data.linkedPullRequests = linkedPrs;
+      }
+    }
 
     // Merge generic fields bag (overrides role-resolved args above)
     if (args.fields && typeof args.fields === 'object') {
@@ -2130,12 +2526,18 @@ export async function handleTrackerCreate(
     // really do want a link can pass linkSession: true or call tracker_link_session.
     if (sessionId && args.linkSession === true) {
       await createBidirectionalLink(id, sessionId);
+      if (Array.isArray(data.linkedPullRequests)) {
+        for (const prRef of data.linkedPullRequests) {
+          await linkPullRequestToSession(sessionId, prRef);
+        }
+      }
       const sessionResult = await db.query<any>(
         `SELECT metadata FROM ai_sessions WHERE id = $1`,
         [sessionId]
       );
       const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
-      await notifySessionLinkedTrackerChanged(sessionId, linkedIds);
+      const linkedPrs = readLinkedPullRequests(sessionResult.rows[0]?.metadata);
+      await notifySessionLinkedTrackerChanged(sessionId, linkedIds, linkedPrs);
     }
 
     // Notify renderer of the new item (correct channel + event format)
@@ -2238,6 +2640,9 @@ export async function handleTrackerUpdate(
   sessionId?: string | undefined
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     prepareTrackerUpdateInput(args);
 
     // Make custom (.nimbalyst/trackers/*.yaml) types visible so primaryType
@@ -2259,6 +2664,9 @@ export async function handleTrackerUpdate(
       let row = await resolveTrackerRowByReference(db, args.id, workspacePath);
       if (!item && row) {
         item = rowToTrackerItem(row);
+      }
+      if (row?.workspace && row.workspace !== workspacePath) {
+        workspacePath = row.workspace;
       }
       if (!item) {
         return {
@@ -2610,6 +3018,24 @@ export async function handleTrackerUpdate(
       }
       if (args.labels !== undefined) { data.labels = args.labels; }
       if (args.linkedCommitSha !== undefined) { data.linkedCommitSha = args.linkedCommitSha; }
+      if (args.linkedPullRequests !== undefined) {
+        const linkedPrs = await resolvePullRequestReferencesInput(
+          args.linkedPullRequests,
+          row.workspace || workspacePath,
+        );
+        const prevPrs = readStoredFieldValue(data, 'linkedPullRequests') ?? data.linkedPullRequests;
+        changes.linkedPullRequests = { from: prevPrs, to: linkedPrs };
+        if (linkedPrs.length > 0) {
+          data.linkedPullRequests = linkedPrs;
+          explicitlyWrittenFields.add('linkedPullRequests');
+        } else {
+          delete data.linkedPullRequests;
+          if (data.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)) {
+            delete (data.customFields as Record<string, unknown>).linkedPullRequests;
+          }
+          explicitlyUnsetFields.add('linkedPullRequests');
+        }
+      }
       // Structured origin refresh (external-source re-snapshot). Merged into the
       // data JSONB so the source chip + URN index stay current.
       if (args.origin !== undefined) { data.origin = args.origin; }
@@ -2990,11 +3416,10 @@ export async function handleTrackerLinkSession(
   workspacePath: string | undefined
 ): Promise<McpToolResult> {
   try {
-    // Prefer an explicit target sessionId from the caller; fall back to the
-    // ambient AI session this tool is being invoked from.
-    // Why: agents often need to link a tracker item to a session other than
-    // the current one (e.g., a session surfaced by tracker_get). The IPC layer
-    // already supports this; the MCP tool needs to expose it.
+    const callerWorkspacePath = workspacePath;
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     const targetSessionId =
       typeof args.sessionId === "string" && args.sessionId.length > 0
         ? args.sessionId
@@ -3012,8 +3437,102 @@ export async function handleTrackerLinkSession(
       };
     }
 
+    if (!args?.trackerId && !args?.pullRequest) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: "Error: Provide trackerId, pullRequest, or both to tracker_link_session.",
+          },
+        ],
+        isError: true,
+      };
+    }
+
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();
+
+    let resolvedPrs: LinkedPullRequest[] = [];
+    if (args.pullRequest !== undefined && args.pullRequest !== null) {
+      resolvedPrs = await resolvePullRequestReferencesInput(args.pullRequest, workspacePath);
+      if (resolvedPrs.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Invalid pullRequest reference: ${String(args.pullRequest)}. Expected 'owner/repo#123' or a GitHub pull request URL.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+
+    // Direct Session <-> PR link (without a tracker item)
+    if (!args.trackerId) {
+      if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
+        const sessionExists = await db.query<any>(
+          `SELECT workspace_id FROM ai_sessions WHERE id = $1`,
+          [targetSessionId]
+        );
+        if (sessionExists.rows.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Session not found: ${targetSessionId}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        const targetSessionWorkspace = sessionExists.rows[0]?.workspace_id;
+        if (callerWorkspacePath && targetSessionWorkspace) {
+          const { canAccessProjectSessions } = await import("../../services/sessionAccessPolicy");
+          if (!canAccessProjectSessions(callerWorkspacePath, targetSessionWorkspace)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Cross-project session access is not enabled between "${callerWorkspacePath}" and "${targetSessionWorkspace}".`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
+      }
+      for (const prRef of resolvedPrs) {
+        await linkPullRequestToSession(targetSessionId, prRef);
+      }
+      const sessionResult = await db.query<any>(
+        `SELECT metadata FROM ai_sessions WHERE id = $1`,
+        [targetSessionId]
+      );
+      const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
+      const linkedPrs = readLinkedPullRequests(sessionResult.rows[0]?.metadata);
+      await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds, linkedPrs);
+
+      const prLabels = resolvedPrs.map((pr) => `${pr.remote}#${pr.number}`).join(", ");
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              structured: {
+                action: "linked" as const,
+                sessionId: targetSessionId,
+                pullRequest: resolvedPrs[0],
+                linkedPullRequests: linkedPrs,
+              },
+              summary: `Linked session ${targetSessionId} to pull request ${prLabels}.`,
+            }),
+          },
+        ],
+        isError: false,
+      };
+    }
+
     const { docService, tempDocService } = await getDocumentServiceForWorkspace(workspacePath);
 
     try {
@@ -3042,9 +3561,11 @@ export async function handleTrackerLinkSession(
         };
       }
 
+      const itemWorkspace = existing.workspace || workspacePath;
+
       if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
         const sessionExists = await db.query<any>(
-          `SELECT 1 FROM ai_sessions WHERE id = $1`,
+          `SELECT 1, workspace_id FROM ai_sessions WHERE id = $1`,
           [targetSessionId]
         );
         if (sessionExists.rows.length === 0) {
@@ -3058,11 +3579,31 @@ export async function handleTrackerLinkSession(
             isError: true,
           };
         }
+        const targetSessionWorkspace = sessionExists.rows[0]?.workspace_id;
+        if (callerWorkspacePath && targetSessionWorkspace) {
+          const { canAccessProjectSessions } = await import("../../services/sessionAccessPolicy");
+          if (!canAccessProjectSessions(callerWorkspacePath, targetSessionWorkspace)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Cross-project session access is not enabled between "${callerWorkspacePath}" and "${targetSessionWorkspace}".`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
       }
 
       await createBidirectionalLink(item.id, targetSessionId, {
         trackerRowId: existing.id,
       });
+
+      for (const prRef of resolvedPrs) {
+        await linkPullRequestToTrackerItem(existing.id, prRef);
+        await linkPullRequestToSession(targetSessionId, prRef);
+      }
 
       const trackerResult = await db.query<any>(
         `SELECT data FROM tracker_items WHERE id = $1`,
@@ -3072,14 +3613,22 @@ export async function handleTrackerLinkSession(
         ? JSON.parse(trackerResult.rows[0].data)
         : trackerResult.rows[0]?.data || {};
       const linkedSessions: string[] = trackerData.linkedSessions || [];
+      const itemPrs = normalizePullRequestReferences(
+        readStoredFieldValue(trackerData, 'linkedPullRequests') ?? trackerData.linkedPullRequests,
+      );
+      // If the tracker item already had linked PRs, propagate them onto the session metadata too
+      for (const prRef of itemPrs) {
+        await linkPullRequestToSession(targetSessionId, prRef);
+      }
 
-      await notifyTrackerItemUpdated(workspacePath, existing.id);
+      await notifyTrackerItemUpdated(itemWorkspace, existing.id);
       const sessionResult = await db.query<any>(
         `SELECT metadata FROM ai_sessions WHERE id = $1`,
         [targetSessionId]
       );
       const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
-      await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds);
+      const linkedPrs = readLinkedPullRequests(sessionResult.rows[0]?.metadata);
+      await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds, linkedPrs);
 
       const linkedRef = {
         id: item.id,
@@ -3097,7 +3646,12 @@ export async function handleTrackerLinkSession(
         title: item.title || trackerData.title || "",
         linkedCount: linkedSessions.length,
         sessionId: targetSessionId,
+        ...(itemPrs.length > 0 ? { linkedPullRequests: itemPrs } : {}),
       };
+
+      const prSuffix = resolvedPrs.length > 0
+        ? ` and PR ${resolvedPrs.map((pr) => `${pr.remote}#${pr.number}`).join(", ")}`
+        : "";
 
       return {
         content: [
@@ -3105,7 +3659,7 @@ export async function handleTrackerLinkSession(
             type: "text",
             text: JSON.stringify({
               structured,
-              summary: `Linked session ${targetSessionId} to tracker item ${getTrackerDisplayRef(linkedRef)}. Total linked sessions: ${linkedSessions.length}${issueKeyAvailabilityNote(linkedRef, { canIssueKeys: isTrackerSyncConfigured(workspacePath) })}`,
+              summary: `Linked session ${targetSessionId} to tracker item ${getTrackerDisplayRef(linkedRef)}${prSuffix}. Total linked sessions: ${linkedSessions.length}${issueKeyAvailabilityNote(linkedRef, { canIssueKeys: isTrackerSyncConfigured(itemWorkspace) })}`,
             }),
           },
         ],
@@ -3137,6 +3691,9 @@ export async function handleTrackerUnlinkSession(
   workspacePath: string | undefined
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     const targetSessionId =
       typeof args.sessionId === "string" && args.sessionId.length > 0
         ? args.sessionId
@@ -3154,8 +3711,75 @@ export async function handleTrackerUnlinkSession(
       };
     }
 
+    if (!args?.trackerId && !args?.pullRequest) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: "Error: Provide trackerId, pullRequest, or both to tracker_unlink_session.",
+          },
+        ],
+        isError: true,
+      };
+    }
+
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();
+
+    let resolvedPrs: LinkedPullRequest[] = [];
+    if (args.pullRequest !== undefined && args.pullRequest !== null) {
+      resolvedPrs = await resolvePullRequestReferencesInput(args.pullRequest, workspacePath);
+      if (resolvedPrs.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Invalid pullRequest reference: ${String(args.pullRequest)}. Expected 'owner/repo#123' or a GitHub pull request URL.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+
+    if (!args.trackerId) {
+      let removedPr = false;
+      for (const prRef of resolvedPrs) {
+        if (await unlinkPullRequestFromSession(targetSessionId, prRef)) {
+          removedPr = true;
+        }
+      }
+      const sessionResult = await db.query<any>(
+        `SELECT metadata FROM ai_sessions WHERE id = $1`,
+        [targetSessionId]
+      );
+      if (sessionResult.rows.length > 0) {
+        const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
+        const linkedPrs = readLinkedPullRequests(sessionResult.rows[0]?.metadata);
+        await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds, linkedPrs);
+      }
+      const prLabels = resolvedPrs.map((pr) => `${pr.remote}#${pr.number}`).join(", ");
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              structured: {
+                action: "unlinked" as const,
+                sessionId: targetSessionId,
+                pullRequest: resolvedPrs[0],
+                removed: removedPr,
+              },
+              summary: removedPr
+                ? `Unlinked session ${targetSessionId} from pull request ${prLabels}.`
+                : `Session ${targetSessionId} was not linked to pull request ${prLabels}.`,
+            }),
+          },
+        ],
+        isError: false,
+      };
+    }
+
     const { docService, tempDocService } = await getDocumentServiceForWorkspace(workspacePath);
 
     try {
@@ -3184,9 +3808,16 @@ export async function handleTrackerUnlinkSession(
         };
       }
 
-      const removed = await removeBidirectionalLink(item.id, targetSessionId, {
+      const itemWorkspace = existing.workspace || workspacePath;
+      let removed = await removeBidirectionalLink(item.id, targetSessionId, {
         trackerRowId: existing.id,
       });
+
+      for (const prRef of resolvedPrs) {
+        const unlinkedItemPr = await unlinkPullRequestFromTrackerItem(existing.id, prRef);
+        const unlinkedSessionPr = await unlinkPullRequestFromSession(targetSessionId, prRef);
+        if (unlinkedItemPr || unlinkedSessionPr) removed = true;
+      }
 
       const trackerResult = await db.query<any>(
         `SELECT data FROM tracker_items WHERE id = $1`,
@@ -3197,14 +3828,15 @@ export async function handleTrackerUnlinkSession(
         : trackerResult.rows[0]?.data || {};
       const linkedSessions: string[] = trackerData.linkedSessions || [];
 
-      await notifyTrackerItemUpdated(workspacePath, existing.id);
+      await notifyTrackerItemUpdated(itemWorkspace, existing.id);
       const sessionResult = await db.query<any>(
         `SELECT metadata FROM ai_sessions WHERE id = $1`,
         [targetSessionId]
       );
       if (sessionResult.rows.length > 0) {
         const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
-        await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds);
+        const linkedPrs = readLinkedPullRequests(sessionResult.rows[0]?.metadata);
+        await notifySessionLinkedTrackerChanged(targetSessionId, linkedIds, linkedPrs);
       }
 
       const unlinkedRef = {
@@ -3230,7 +3862,7 @@ export async function handleTrackerUnlinkSession(
       const summary = (removed
         ? `Unlinked session ${targetSessionId} from tracker item ${displayRef}. Total linked sessions: ${linkedSessions.length}`
         : `Session ${targetSessionId} was not linked to tracker item ${displayRef}. Total linked sessions: ${linkedSessions.length}`)
-        + issueKeyAvailabilityNote(unlinkedRef, { canIssueKeys: isTrackerSyncConfigured(workspacePath) });
+        + issueKeyAvailabilityNote(unlinkedRef, { canIssueKeys: isTrackerSyncConfigured(itemWorkspace) });
 
       return {
         content: [
@@ -3354,6 +3986,9 @@ export async function handleTrackerAddComment(
   workspacePath: string | undefined
 ): Promise<McpToolResult> {
   try {
+    if (workspacePath && typeof args?.workspacePath === 'string' && args.workspacePath.trim()) {
+      workspacePath = resolveTargetWorkspaceForSessionTool(workspacePath, args.workspacePath);
+    }
     const { getDatabase } = await import("../../database/initialize");
     const db = getDatabase();
 
@@ -3364,6 +3999,9 @@ export async function handleTrackerAddComment(
         content: [{ type: "text", text: `Tracker item not found: ${args.trackerId}` }],
         isError: true,
       };
+    }
+    if (row.workspace && row.workspace !== workspacePath) {
+      workspacePath = row.workspace;
     }
 
     const data = typeof row.data === "string" ? JSON.parse(row.data) : row.data || {};

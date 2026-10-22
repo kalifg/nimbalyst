@@ -548,6 +548,20 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   const repoPath: string | undefined = args.repoPath;
   const targetWorktree: { path: string; branch: string | null } | undefined =
     args.targetWorktree && typeof args.targetWorktree.path === 'string' ? args.targetWorktree : undefined;
+  const isSiblingWorktreeTarget =
+    !!targetWorktree ||
+    (typeof args.workingDirectory === 'string' && args.workingDirectory.length > 0);
+  // The server stamps its authoritative `autoApproved` decision on the synthetic
+  // tool_use input. When absent (e.g. Codex raw tool_start before the synthetic
+  // row or older records), fall back to requiring manual approval for sibling
+  // worktree targets.
+  const serverAutoApproved: boolean | undefined =
+    typeof args.autoApproved === 'boolean' ? args.autoApproved : undefined;
+  const requiresManualApproval =
+    serverAutoApproved === false ||
+    (serverAutoApproved === undefined && isSiblingWorktreeTarget);
+  const autoCommitForProposal =
+    serverAutoApproved === true || (!!host?.autoCommitEnabled && !requiresManualApproval);
   const repoLabel = useMemo(
     () => (repoPath ? repoPath.split('/').filter(Boolean).pop() : undefined),
     [repoPath]
@@ -580,10 +594,10 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   // this, toggling auto-commit off after a successful auto-commit would re-render
   // the widget into the pending interactive UI even though the commit happened.
   useEffect(() => {
-    if (host?.autoCommitEnabled && !isCommitting && !wasAutoCommitted) {
+    if (autoCommitForProposal && !isCommitting && !wasAutoCommitted) {
       setWasAutoCommitted(true);
     }
-  }, [host?.autoCommitEnabled, isCommitting, wasAutoCommitted]);
+  }, [autoCommitForProposal, isCommitting, wasAutoCommitted]);
 
   // Determine which result to show (tool result wins once available; local is only for pending UI)
   // Extra commits beyond the one `commitHash` names, and files that landed
@@ -925,7 +939,7 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   // flow handle the UI (shows "Committing..." then completed state).
   // wasAutoCommitted latches once we've shown the auto-commit success UI so
   // toggling auto-commit off afterwards doesn't revert the widget to "pending".
-  if ((host?.autoCommitEnabled || wasAutoCommitted) && !isCommitting) {
+  if (!requiresManualApproval && (autoCommitForProposal || wasAutoCommitted) && !isCommitting) {
     return (
       <div
         data-testid="git-commit-widget"
@@ -1003,8 +1017,7 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
       </div>
 
       <div className="git-commit-widget__content p-2 flex flex-col gap-3">
-        {/* #1756: an explicit sibling worktree, not the session's checkout.
-            Never auto-committed, so the user sees where it lands first. */}
+        {/* #1756: an explicit sibling worktree, not the session's checkout. */}
         {targetWorktree && (
           <div className="git-commit-widget__target-worktree flex items-start gap-1.5 p-2 rounded border border-[var(--nim-warning)] bg-[var(--nim-bg)] text-[0.8125rem] text-[var(--nim-text)] select-text">
             <MaterialSymbol icon="alt_route" size={14} className="text-[var(--nim-warning)] mt-0.5" />
@@ -1082,26 +1095,38 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
 
         {/* Actions */}
         <div className="git-commit-widget__actions flex items-center gap-2 pt-2 border-t border-[var(--nim-border)]">
-          <label className="flex items-center gap-1.5 cursor-pointer flex-1 min-w-0">
-            <input
-              type="checkbox"
-              checked={host?.autoCommitEnabled ?? false}
-              onChange={(e) => {
-                host?.setAutoCommitEnabled(e.target.checked);
-                host?.trackEvent(e.target.checked ? 'auto_commit_enabled' : 'auto_commit_disabled', { source: 'commit_widget' });
-                // When enabling auto-commit on a pending proposal, trigger the commit
-                // immediately — same code path as clicking "Confirm & Commit".
-                // Without this, the widget re-renders showing success (because
-                // autoCommitEnabled is now true) but no commit actually happens,
-                // leaving the MCP tool call hanging.
-                if (e.target.checked) {
-                  handleConfirm();
-                }
-              }}
-              className="accent-[var(--nim-primary)] w-3.5 h-3.5 cursor-pointer"
-            />
-            <span className="text-[0.75rem] text-[var(--nim-text-muted)]">Auto-approve commits</span>
-          </label>
+          <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+            <label className="flex items-center gap-1.5 cursor-pointer min-w-0">
+              <input
+                type="checkbox"
+                checked={host?.autoCommitEnabled ?? false}
+                onChange={(e) => {
+                  host?.setAutoCommitEnabled(e.target.checked);
+                  host?.trackEvent(e.target.checked ? 'auto_commit_enabled' : 'auto_commit_disabled', { source: 'commit_widget' });
+                  // When enabling auto-commit on a pending proposal, trigger the commit
+                  // immediately — same code path as clicking "Confirm & Commit".
+                  // Without this, the widget re-renders showing success (because
+                  // autoCommitEnabled is now true) but no commit actually happens,
+                  // leaving the MCP tool call hanging.
+                  if (e.target.checked && !requiresManualApproval) {
+                    handleConfirm();
+                  }
+                }}
+                className="accent-[var(--nim-primary)] w-3.5 h-3.5 cursor-pointer"
+              />
+              <span className="text-[0.75rem] text-[var(--nim-text-muted)]">Auto-approve commits</span>
+            </label>
+            {requiresManualApproval && (host?.autoCommitEnabled ?? false) && (
+              <span
+                data-testid="git-commit-manual-exception-note"
+                className="text-[0.6875rem] text-[var(--nim-warning)] leading-tight"
+              >
+                {isSiblingWorktreeTarget
+                  ? 'Manual confirmation required: target worktree is outside trusted commit roots (add its parent root in Settings > Agent Permissions to auto-approve).'
+                  : 'Manual confirmation required for this proposal.'}
+              </span>
+            )}
+          </div>
           <button
             data-testid="git-commit-cancel"
             className="git-commit-widget__cancel-btn flex items-center gap-1.5 py-1.5 px-3 text-[0.8125rem] font-medium border border-[var(--nim-border)] rounded bg-[var(--nim-bg)] text-[var(--nim-text)] cursor-pointer transition-all hover:bg-[var(--nim-bg-hover)] disabled:opacity-50 disabled:cursor-not-allowed"

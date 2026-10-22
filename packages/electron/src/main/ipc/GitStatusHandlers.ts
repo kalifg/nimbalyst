@@ -249,11 +249,13 @@ export function registerGitStatusHandlers(): void {
         // Worktree: return every uncommitted change in the worktree, not just the
         // current session's edits. The worktree isolates one workstream, so all of
         // it is this work.
-        // Statuses for every repo the workspace spans, not just the primary
-        // root -- otherwise an attached repo's changes never reach the prompt.
-        const collectAllStatuses = async () => {
+        // Statuses for every repo the workspace spans, plus any repo owning
+        // files edited by this session (e.g. repos under a Workspace Root Group
+        // or Additional Directory).
+        const collectAllStatuses = async (extraRepoPaths: string[] = []) => {
+          const scanRepos = [...new Set([...listRepoScanPaths(workspacePath), ...extraRepoPaths])];
           const perRepo = await Promise.all(
-            listRepoScanPaths(workspacePath).map((repoPath) =>
+            scanRepos.map((repoPath) =>
               gitStatusService.getAllFileStatuses(repoPath),
             ),
           );
@@ -297,8 +299,17 @@ export function registerGitStatusHandlers(): void {
           return { success: true, files: [], scenario, coverage };
         }
 
-        // Get all uncommitted file statuses, across every repo in the workspace
-        const allStatuses = await collectAllStatuses();
+        const editedRepos = [
+          ...new Set(
+            editedFiles
+              .map((ef) => (ef.filePath.startsWith('/') ? ef.filePath : resolve(workspacePath, ef.filePath)))
+              .map((absPath) => owningRepo(absPath))
+              .filter((r): r is string => Boolean(r)),
+          ),
+        ];
+
+        // Get all uncommitted file statuses, across every repo in the workspace and edited repos
+        const allStatuses = await collectAllStatuses(editedRepos);
 
         // Cross-reference: only session-edited files that still have uncommitted changes
         const seen = new Set<string>();

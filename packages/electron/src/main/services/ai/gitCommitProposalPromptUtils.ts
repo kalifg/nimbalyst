@@ -175,9 +175,6 @@ export async function resolveGitCommitProposalPromptId(
 
     const resolvedId = resolveGitCommitProposalPromptIdFromRows(promptId, proposalRows, responseRows, allowSinglePendingFallback);
     if (resolvedId) {
-      // console.log(
-      //   `[gitCommitProposalPromptUtils] Remapped git commit prompt ID from ${promptId} to ${resolvedId}`,
-      // );
       return resolvedId;
     }
     if (!allowSinglePendingFallback) throw new Error('Cannot identify this exact commit proposal. Refresh the session before answering.');

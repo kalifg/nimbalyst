@@ -24,6 +24,7 @@ type CreateSessionArgs = {
   worktreeId?: string;
   toolScope?: string;
   effortLevel?: string;
+  workspacePath?: string;
 };
 
 type SpawnSessionArgs = {
@@ -43,6 +44,7 @@ type SpawnSessionArgs = {
   /** Place the new session beside the caller instead of under it. */
   besideCaller?: boolean;
   effortLevel?: string;
+  workspacePath?: string;
 };
 
 type RespondToPromptArgs = {
@@ -94,7 +96,8 @@ type NotifyUserArgs = {
 interface MetaAgentToolFns {
   listWorktrees: (
     metaSessionId: string,
-    workspaceId: string
+    workspaceId: string,
+    targetWorkspacePath?: string
   ) => Promise<string>;
   createSession: (
     metaSessionId: string,
@@ -183,10 +186,16 @@ export const META_AGENT_TOOL_DEFS: Array<{
   {
     name: "list_worktrees",
     description:
-      "List the available git worktrees for this workspace so you can attach a child session to an existing branch or decide whether to create a fresh worktree.",
+      "List the available git worktrees for this workspace (or another accessible project workspace via workspacePath) so you can attach a child session to an existing branch or decide whether to create a fresh worktree.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another accessible project workspace whose worktrees you want to list.",
+        },
+      },
     },
   },
   {
@@ -199,6 +208,11 @@ export const META_AGENT_TOOL_DEFS: Array<{
         title: {
           type: "string",
           description: "Optional title for the child session.",
+        },
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another project workspace to create the session in (requires shared Workspace Root Group or Cross-Project Session Access permission). Omit to create in the current workspace.",
         },
         provider: {
           type: "string",
@@ -252,6 +266,11 @@ export const META_AGENT_TOOL_DEFS: Array<{
         title: {
           type: "string",
           description: "Optional short title for the new session.",
+        },
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another project workspace to spawn the session in (requires shared Workspace Root Group or Cross-Project Session Access permission). When targeting another project, the spawned session is automatically created as an isolated top-level session in that project.",
         },
         isolated: {
           type: "boolean",
@@ -542,7 +561,11 @@ export async function dispatchMetaAgentTool(
 
   switch (toolName) {
     case "list_worktrees":
-      return toolFns.listWorktrees(aiSessionId, effectiveWorkspaceId);
+      return toolFns.listWorktrees(
+        aiSessionId,
+        effectiveWorkspaceId,
+        typeof args?.workspacePath === "string" ? args.workspacePath : undefined
+      );
     case "create_session":
       return toolFns.createSession(aiSessionId, effectiveWorkspaceId, (args ?? {}) as CreateSessionArgs);
     case "spawn_session":

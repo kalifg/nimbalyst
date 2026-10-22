@@ -1096,6 +1096,62 @@ describe('GitCommitConfirmationWidget', () => {
     GitCommitConfirmationWidget = mod.GitCommitConfirmationWidget;
   });
 
+  it.each([
+    { workingDirectory: '/sibling' },
+    { targetWorktree: { path: '/sibling', branch: 'feature' }, autoApproved: false },
+  ])('keeps untrusted sibling-worktree approval visible and explains why beside the checkbox: %j', async (target) => {
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const { noopInteractiveWidgetHost } = await import('../CustomToolWidgets/InteractiveWidgetHost');
+    const testStore = createStore();
+    const gitCommit = vi.fn().mockResolvedValue({ success: true, commitHash: 'abc1234' });
+    testStore.set(interactiveWidgetHostAtom('sibling-commit'), {
+      ...noopInteractiveWidgetHost,
+      autoCommitEnabled: true,
+      gitCommit,
+    });
+    const message = makeToolMessage('git_commit_proposal', {
+      commitMessage: 'fix: sibling change',
+      filesToStage: ['src/file.ts'],
+      ...target,
+    });
+    render(
+      <JotaiProvider store={testStore}>
+        <GitCommitConfirmationWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="sibling-commit" />
+      </JotaiProvider>
+    );
+
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('pending');
+    expect(screen.queryByText('Changes Committed')).toBeNull();
+    expect(screen.getByTestId('git-commit-manual-exception-note').textContent).toContain('outside trusted commit roots');
+    expect(gitCommit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('git-commit-confirm'));
+    await waitFor(() => expect(gitCommit).toHaveBeenCalledTimes(1));
+  });
+
+  it('renders auto-committed state for an allowed sibling worktree when server autoApproved is true', async () => {
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const { noopInteractiveWidgetHost } = await import('../CustomToolWidgets/InteractiveWidgetHost');
+    const testStore = createStore();
+    testStore.set(interactiveWidgetHostAtom('allowed-sibling-commit'), {
+      ...noopInteractiveWidgetHost,
+      autoCommitEnabled: true,
+    });
+    const message = makeToolMessage('git_commit_proposal', {
+      commitMessage: 'feat: trusted sibling commit',
+      filesToStage: ['src/file.ts'],
+      targetWorktree: { path: '/src/nimbalyst-worktrees/mod-queue-dialog', branch: 'mod-queue-dialog' },
+      autoApproved: true,
+    });
+    render(
+      <JotaiProvider store={testStore}>
+        <GitCommitConfirmationWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="allowed-sibling-commit" />
+      </JotaiProvider>
+    );
+
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('committed');
+    expect(screen.getByText('Changes Committed')).toBeDefined();
+  });
+
   it('renders pending state with commit message and files', () => {
     const message = makeToolMessage('git_commit_proposal', {
       commitMessage: 'fix: resolve null check\n\nAdded guard clause',
