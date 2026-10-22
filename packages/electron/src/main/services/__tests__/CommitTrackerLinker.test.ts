@@ -33,8 +33,18 @@ vi.mock('electron-store', () => ({
   },
 }));
 
+const rootGroups: Array<{
+  path: string;
+  allowFilesystemAccess: boolean;
+  allowGitCommits: boolean;
+  allowCrossProjectSessions: boolean;
+}> = [];
+
 vi.mock('../../utils/store', () => ({
   getEffectiveTrackerAutomation,
+  getWorkspaceRootGroups: () => rootGroups,
+  getDefaultCrossProjectSessionMode: () => 'root-groups-and-allowlist',
+  getProjectCrossProjectSessionAccess: () => ({ mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] }),
 }));
 
 vi.mock('../../utils/logger', () => ({
@@ -86,6 +96,7 @@ describe('parseIssueKeys', () => {
 
 describe('CommitTrackerLinker', () => {
   beforeEach(() => {
+    rootGroups.length = 0;
     storeGet.mockReset();
     getEffectiveTrackerAutomation.mockReset();
     storeGet.mockReturnValue({ enabled: true, autoCloseOnCommit: true });
@@ -308,6 +319,58 @@ describe('CommitTrackerLinker', () => {
 
       expect(result.closedItemIds).toEqual([]);
       expect(query).toHaveBeenCalledTimes(3);
+    });
+
+    it('links commits to and auto-closes a tracker item in another accessible project (Workspace Root Group)', async () => {
+      rootGroups.push({
+        path: '/src/ChessCom',
+        allowFilesystemAccess: true,
+        allowGitCommits: true,
+        allowCrossProjectSessions: true,
+      });
+
+      const query = vi.fn();
+      const linker = new CommitTrackerLinker();
+      linker.initialize({ getDatabase: () => ({ query }) });
+
+      query
+        // 1. SELECT metadata FROM ai_sessions
+        .mockResolvedValueOnce({
+          rows: [{ metadata: JSON.stringify({ linkedTrackerItemIds: ['cross-task-1'] }) }],
+        })
+        // 2. appendCommitToItem: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 3. appendCommitToItem: cross-project lookup finds item in /src/ChessCom/chess-api
+        .mockResolvedValueOnce({
+          rows: [{ workspace: '/src/ChessCom/chess-api', data: {} }],
+        })
+        // 4. appendCommitToItem: UPDATE tracker_items
+        .mockResolvedValueOnce({ rows: [] })
+        // 5. resolveClosableIds: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 6. resolveClosableIds: cross-project lookup finds issue_key CHESS-99
+        .mockResolvedValueOnce({
+          rows: [{ id: 'cross-task-1', workspace: '/src/ChessCom/chess-api', issue_key: 'CHESS-99' }],
+        })
+        // 7. closeTrackerItem: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 8. closeTrackerItem: cross-project lookup finds item
+        .mockResolvedValueOnce({
+          rows: [{ workspace: '/src/ChessCom/chess-api', type: 'task', data: { status: 'in-review' } }],
+        })
+        // 9. closeTrackerItem: UPDATE tracker_items
+        .mockResolvedValueOnce({ rows: [] });
+
+      const result = await linker.linkBySession(
+        'abcdef0',
+        'feat: finish cross-repo task\n\nFixes CHESS-99',
+        'session-1',
+        '/src/ChessCom/chess-web',
+      );
+
+      expect(result.closedItemIds).toEqual(['cross-task-1']);
+      const closeUpdatePayload = JSON.parse(query.mock.calls[8]?.[1]?.[0] as string);
+      expect(closeUpdatePayload.status).toBe('done');
     });
   });
 });

@@ -26,6 +26,10 @@ import {
 import { getDatabase } from '../database/initialize';
 import { ElectronDocumentService } from './ElectronDocumentService';
 import { handleTrackerAddComment } from '../mcp/tools/trackerToolHandlers';
+import {
+  canAccessProjectSessions,
+  hasCrossProjectAccessConfigured,
+} from './sessionAccessPolicy';
 
 const logger = log.scope('PrTrackerLifecycle');
 
@@ -37,49 +41,77 @@ export async function applyPrMergeToTrackers(
   const db = getDatabase();
   const wanted = remote.toLowerCase();
 
-  const result = await db.query<any>(
-    `SELECT * FROM tracker_items WHERE workspace = $1 AND archived IS NOT TRUE`,
-    [workspacePath],
-  );
+  let candidateRows: any[];
+  if (hasCrossProjectAccessConfigured(workspacePath)) {
+    const result = await db.query<any>(
+      `SELECT * FROM tracker_items WHERE archived IS NOT TRUE`,
+    );
+    candidateRows = (result.rows ?? []).filter(
+      (row: any) =>
+        row.workspace === workspacePath ||
+        (typeof row.workspace === 'string' && canAccessProjectSessions(workspacePath, row.workspace)),
+    );
+  } else {
+    const result = await db.query<any>(
+      `SELECT * FROM tracker_items WHERE workspace = $1 AND archived IS NOT TRUE`,
+      [workspacePath],
+    );
+    candidateRows = result.rows ?? [];
+  }
 
-  const referencing = result.rows
-    .map((row: any) => dbRowToRecord(row))
-    .filter((record) =>
+  const referencing = candidateRows
+    .map((row: any) => ({ row, record: dbRowToRecord(row) }))
+    .filter(({ record }) =>
       getRecordPrReferences(record).some((ref) => ref.remote === wanted && ref.number === prNumber),
     );
 
   if (referencing.length === 0) return;
 
-  const docService = new ElectronDocumentService(workspacePath);
+  const docServicesByWorkspace = new Map<string, ElectronDocumentService>();
+  const getDocService = (ws: string) => {
+    let svc = docServicesByWorkspace.get(ws);
+    if (!svc) {
+      svc = new ElectronDocumentService(ws);
+      docServicesByWorkspace.set(ws, svc);
+    }
+    return svc;
+  };
 
-  for (const record of referencing) {
-    try {
-      const model = globalRegistry.get(record.primaryType);
-      const mergedStatus = model ? getRoleField(model, 'prMergedStatus') : undefined;
+  try {
+    for (const { row, record } of referencing) {
+      const itemWorkspace = row.workspace || record.system?.workspace || workspacePath;
+      try {
+        const model = globalRegistry.get(record.primaryType);
+        const mergedStatus = model ? getRoleField(model, 'prMergedStatus') : undefined;
 
-      if (mergedStatus && getRecordStatus(record) !== mergedStatus) {
-        const statusFieldName = resolveRoleFieldName(record.primaryType, 'workflowStatus');
-        await docService.updateTrackerItem(record.id, { [statusFieldName]: mergedStatus });
-        logger.info('PR merge → tracker status transition', {
+        if (mergedStatus && getRecordStatus(record) !== mergedStatus) {
+          const statusFieldName = resolveRoleFieldName(record.primaryType, 'workflowStatus');
+          await getDocService(itemWorkspace).updateTrackerItem(record.id, { [statusFieldName]: mergedStatus });
+          logger.info('PR merge → tracker status transition', {
+            itemId: record.id,
+            prNumber,
+            status: mergedStatus,
+          });
+        }
+
+        await handleTrackerAddComment(
+          {
+            trackerId: record.id,
+            body: `PR #${prNumber} merged via the PR view (${new Date().toISOString().slice(0, 10)}).`,
+          },
+          itemWorkspace,
+        );
+      } catch (err) {
+        logger.error('Failed to apply PR merge to tracker item', {
           itemId: record.id,
           prNumber,
-          status: mergedStatus,
+          error: err instanceof Error ? err.message : String(err),
         });
       }
-
-      await handleTrackerAddComment(
-        {
-          trackerId: record.id,
-          body: `PR #${prNumber} merged via the PR view (${new Date().toISOString().slice(0, 10)}).`,
-        },
-        workspacePath,
-      );
-    } catch (err) {
-      logger.error('Failed to apply PR merge to tracker item', {
-        itemId: record.id,
-        prNumber,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    }
+  } finally {
+    for (const svc of docServicesByWorkspace.values()) {
+      svc.destroy?.();
     }
   }
 }

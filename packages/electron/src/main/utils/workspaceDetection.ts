@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
+import * as storeModule from './store';
 import { getAgentPermissions, getAttachedFolders, getRecentItems, setWorkspaceTrusted } from './store';
 
 /**
@@ -671,6 +672,46 @@ export function ensureExtensionSDKDocsTrusted(docsPath: string): void {
  *   skills from those directories.
  * @returns Array of additional directory paths the agent should have access to
  */
+/**
+ * Read project-level `.claude/settings.json` and `.claude/settings.local.json`
+ * `permissions.additionalDirectories` synchronously so synchronous directory
+ * and git-commit-root resolvers can include directories configured in Agent
+ * Permissions.
+ */
+export function readProjectAdditionalDirectoriesSync(workspaceOrProjectPath: string): string[] {
+  if (!workspaceOrProjectPath) return [];
+  const projectPath = resolveProjectPath(workspaceOrProjectPath);
+  const candidates = [
+    path.join(projectPath, '.claude', 'settings.json'),
+    path.join(projectPath, '.claude', 'settings.local.json'),
+  ];
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as {
+        permissions?: { additionalDirectories?: unknown };
+      };
+      const rawDirs = parsed?.permissions?.additionalDirectories;
+      if (!Array.isArray(rawDirs)) continue;
+      for (const entry of rawDirs) {
+        if (typeof entry !== 'string' || !entry.trim()) continue;
+        const normalized = path.normalize(path.resolve(projectPath, entry.trim())).replace(/\/+$/, '');
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          dirs.push(normalized);
+        }
+      }
+    } catch {
+      // Ignore missing or malformed settings files in sync lookup.
+    }
+  }
+
+  return dirs;
+}
+
 export function getAdditionalDirectoriesForWorkspace(
   workspacePath: string,
   options?: { includeSiblingWorktrees?: boolean },
@@ -683,6 +724,37 @@ export function getAdditionalDirectoriesForWorkspace(
   // explorer, so the agent must be able to read and write them too.
   for (const attached of getAttachedFolders(workspacePath)) {
     additionalDirs.add(attached);
+  }
+
+  // Enclosing Workspace Root Groups (e.g. ~/src/ChessCom) with filesystem access enabled.
+  try {
+    if (typeof storeModule.findEnclosingWorkspaceRootGroups === 'function') {
+      for (const group of storeModule.findEnclosingWorkspaceRootGroups(projectPath)) {
+        if (group.allowFilesystemAccess !== false && group.path) {
+          additionalDirs.add(group.path);
+        }
+      }
+    }
+  } catch {
+    // Best-effort in environments where app store is not initialized or partially mocked.
+  }
+
+  // Global default accessible directories (e.g. ~).
+  try {
+    if (typeof storeModule.getGlobalDefaultDirectories === 'function') {
+      for (const dir of storeModule.getGlobalDefaultDirectories()) {
+        if (dir.path) {
+          additionalDirs.add(dir.path);
+        }
+      }
+    }
+  } catch {
+    // Best-effort in environments where app store is not initialized or partially mocked.
+  }
+
+  // Project-level additional directories (.claude/settings.local.json and .claude/settings.json).
+  for (const dir of readProjectAdditionalDirectoriesSync(projectPath)) {
+    additionalDirs.add(dir);
   }
 
   // If this is a worktree, add the parent project directory so the agent can
@@ -737,16 +809,25 @@ function listSiblingWorktreePaths(projectPath: string): string[] {
     return [];
   }
   const projectName = path.basename(projectPath);
-  const worktreesDir = path.resolve(projectPath, '..', `${projectName}_worktrees`);
-  if (!fs.existsSync(worktreesDir)) {
-    return [];
+  const candidates = [
+    path.resolve(projectPath, '..', `${projectName}_worktrees`),
+    path.resolve(projectPath, '..', `${projectName}-worktrees`),
+  ];
+  const paths: string[] = [];
+  for (const worktreesDir of candidates) {
+    if (!fs.existsSync(worktreesDir)) {
+      continue;
+    }
+    try {
+      const entries = fs.readdirSync(worktreesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          paths.push(path.join(worktreesDir, entry.name));
+        }
+      }
+    } catch {
+      // Ignore unreadable worktrees dir
+    }
   }
-  try {
-    const entries = fs.readdirSync(worktreesDir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(worktreesDir, entry.name));
-  } catch {
-    return [];
-  }
+  return paths;
 }

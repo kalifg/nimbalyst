@@ -6,10 +6,33 @@
  * share permissions with their parent project.
  */
 import * as path from 'path';
+import * as os from 'os';
+import { existsSync } from 'fs';
 import { dialog, BrowserWindow } from 'electron';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../services/PermissionService';
 import { ClaudeSettingsManager } from '../services/ClaudeSettingsManager';
+import { listReposForRoot, clearWorkspaceRepoCache } from '../services/workspaceRepos';
+import { getDatabase } from '../database/initialize';
+import {
+  findEnclosingWorkspaceRootGroups,
+  getDefaultCrossProjectSessionMode,
+  getGlobalDefaultDirectories,
+  getOpenProjectPaths,
+  getProjectCommitDisabledDirectories,
+  getProjectCrossProjectSessionAccess,
+  getRecentItems,
+  getWorkspaceRootGroups,
+  setDefaultCrossProjectSessionMode,
+  setGlobalDefaultDirectories,
+  setProjectCrossProjectSessionAccess,
+  setProjectDirectoryCommitAllowed,
+  setWorkspaceRootGroups,
+  type CrossProjectSessionAccess,
+  type DefaultCrossProjectSessionMode,
+  type GlobalAccessibleDirectory,
+  type WorkspaceRootGroup,
+} from '../utils/store';
 import { logger } from '../utils/logger';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -104,10 +127,23 @@ export function registerPermissionHandlers(): void {
       }));
 
       // Additional directories from Claude settings
-      const additionalDirectories = (claudePermissions.additionalDirectories || []).map((dir, index) => ({
-        path: dir,
-        addedAt: Date.now() - index,
+      const commitDisabledSet = new Set(getProjectCommitDisabledDirectories(resolvedPath));
+      const additionalDirectories = (claudePermissions.additionalDirectories || []).map((dir, index) => {
+        const normalizedDir = path.normalize(path.resolve(resolvedPath, dir)).replace(/\/+$/, '');
+        return {
+          path: dir,
+          addedAt: Date.now() - index,
+          allowGitCommits: !commitDisabledSet.has(normalizedDir),
+        };
+      });
+
+      const enclosingRootGroups = findEnclosingWorkspaceRootGroups(resolvedPath).map((group) => ({
+        ...group,
+        repoCount: listReposForRoot(group.path).length,
       }));
+      const globalDefaultDirectories = getGlobalDefaultDirectories();
+      const crossProjectSessionAccess = getProjectCrossProjectSessionAccess(resolvedPath);
+      const defaultCrossProjectSessionMode = getDefaultCrossProjectSessionMode();
 
       // Extract URL patterns from allowed patterns (those that start with WebFetch)
       const allowedUrlPatterns = claudePermissions.allow
@@ -140,6 +176,11 @@ export function registerPermissionHandlers(): void {
         additionalDirectories,
         allowedUrlPatterns,
         allowAllUsesClassifier: permissionService.getAllowAllUsesClassifier(resolvedPath),
+        enclosingRootGroups,
+        globalDefaultDirectories,
+        commitDisabledDirectories: Array.from(commitDisabledSet),
+        crossProjectSessionAccess,
+        defaultCrossProjectSessionMode,
       };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to get workspace permissions:', error);
@@ -564,6 +605,135 @@ export function registerPermissionHandlers(): void {
 
   // Permission evaluation is now handled by Claude SDK - these handlers are no longer needed
   // The SDK evaluates permissions via canUseTool callback in ClaudeCodeProvider
+
+  // Global & Project Isolation Settings (Workspace Root Groups, Global Default Directories, Cross-Project Sessions)
+  safeHandle('permissions:getIsolationSettings', async () => {
+    const workspaceRootGroups = getWorkspaceRootGroups().map((group) => ({
+      ...group,
+      repoCount: listReposForRoot(group.path).length,
+    }));
+    return {
+      workspaceRootGroups,
+      globalDefaultDirectories: getGlobalDefaultDirectories(),
+      defaultCrossProjectSessionMode: getDefaultCrossProjectSessionMode(),
+      homeDir: os.homedir(),
+    };
+  });
+
+  safeHandle('permissions:setWorkspaceRootGroups', async (_event, groups: WorkspaceRootGroup[]) => {
+    clearWorkspaceRepoCache();
+    const saved = setWorkspaceRootGroups(groups);
+    const enriched = saved.map((group) => ({
+      ...group,
+      repoCount: listReposForRoot(group.path).length,
+    }));
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('permissions:isolation-settings-changed');
+      }
+    }
+    return { success: true, workspaceRootGroups: enriched };
+  });
+
+  safeHandle('permissions:setGlobalDefaultDirectories', async (_event, dirs: GlobalAccessibleDirectory[]) => {
+    const saved = setGlobalDefaultDirectories(dirs);
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('permissions:isolation-settings-changed');
+      }
+    }
+    return { success: true, globalDefaultDirectories: saved };
+  });
+
+  safeHandle('permissions:setDefaultCrossProjectSessionMode', async (_event, mode: DefaultCrossProjectSessionMode) => {
+    setDefaultCrossProjectSessionMode(mode);
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('permissions:isolation-settings-changed');
+      }
+    }
+    return { success: true, defaultCrossProjectSessionMode: getDefaultCrossProjectSessionMode() };
+  });
+
+  safeHandle(
+    'permissions:setProjectDirectoryCommitAllowed',
+    async (_event, workspacePath: string, dirPath: string, allowed: boolean) => {
+      if (!workspacePath) throw new Error('workspacePath is required');
+      if (!dirPath) throw new Error('dirPath is required');
+      const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
+      const commitDisabledDirectories = setProjectDirectoryCommitAllowed(
+        resolvedPath,
+        dirPath,
+        Boolean(allowed),
+      );
+      broadcastPermissionChange(resolvedPath);
+      return { success: true, commitDisabledDirectories };
+    },
+  );
+
+  safeHandle(
+    'permissions:setProjectCrossProjectSessionAccess',
+    async (_event, workspacePath: string, access: CrossProjectSessionAccess) => {
+      if (!workspacePath) throw new Error('workspacePath is required');
+      const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
+      const saved = setProjectCrossProjectSessionAccess(resolvedPath, access);
+      broadcastPermissionChange(resolvedPath);
+      return { success: true, crossProjectSessionAccess: saved };
+    },
+  );
+
+  safeHandle('permissions:listKnownProjects', async (_event, excludeWorkspacePath?: string) => {
+    const excludedNormalized = excludeWorkspacePath
+      ? path.normalize(resolveProjectPath(excludeWorkspacePath)).replace(/\/+$/, '')
+      : null;
+    const seen = new Set<string>();
+    const projects: Array<{ path: string; name: string }> = [];
+
+    const addCandidate = (rawPath: string | null | undefined) => {
+      if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim()) return;
+      const resolved = path.normalize(resolveProjectPath(rawPath.trim())).replace(/\/+$/, '');
+      if (!resolved || resolved === excludedNormalized || seen.has(resolved)) return;
+      if (isWorktreePath(resolved)) return;
+      try {
+        if (!existsSync(resolved)) return;
+      } catch {
+        return;
+      }
+      seen.add(resolved);
+      projects.push({
+        path: resolved,
+        name: path.basename(resolved) || resolved,
+      });
+    };
+
+    for (const p of getOpenProjectPaths()) {
+      addCandidate(p);
+    }
+    for (const recent of getRecentItems('workspaces')) {
+      addCandidate(recent.path);
+    }
+    for (const group of getWorkspaceRootGroups()) {
+      for (const repo of listReposForRoot(group.path)) {
+        addCandidate(repo);
+      }
+    }
+    try {
+      const db = getDatabase();
+      if (db) {
+        const { rows } = await db.query<{ workspace_id: string }>(
+          `SELECT DISTINCT workspace_id FROM ai_sessions WHERE workspace_id IS NOT NULL`,
+        );
+        for (const row of rows) {
+          addCandidate(row.workspace_id);
+        }
+      }
+    } catch {
+      // Ignore DB lookup errors
+    }
+
+    projects.sort((a, b) => a.name.localeCompare(b.name));
+    return { projects };
+  });
 
   logger.main.info('[PermissionHandlers] Permission handlers registered');
 }

@@ -23,6 +23,10 @@ import {
   deriveBodyLinkEdges,
   type ResolvedLinkTarget,
 } from './trackerBodyLinks';
+import {
+  canAccessProjectSessions,
+  hasCrossProjectAccessConfigured,
+} from '../sessionAccessPolicy';
 
 export interface RelationshipIndexDb {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] } | unknown>;
@@ -148,6 +152,23 @@ async function resolveLinkTargets(
     const target = { itemId: row.id, type: row.type };
     resolved.set(row.id, target);
     if (row.issue_key) resolved.set(row.issue_key, target);
+  }
+  const unresolvedKeys = keys.filter((k) => !resolved.has(k));
+  if (unresolvedKeys.length > 0 && hasCrossProjectAccessConfigured(workspace)) {
+    const crossPlaceholders = unresolvedKeys.map((_, index) => `$${index + 1}`).join(', ');
+    const crossResult = await db.query(
+      `SELECT id, workspace, type, issue_key FROM tracker_items
+       WHERE deleted_at IS NULL
+         AND (id IN (${crossPlaceholders}) OR issue_key IN (${crossPlaceholders}))`,
+      unresolvedKeys,
+    );
+    for (const row of rowsOf(crossResult)) {
+      if (row?.workspace && canAccessProjectSessions(workspace, row.workspace)) {
+        const target = { itemId: row.id, type: row.type };
+        if (!resolved.has(row.id)) resolved.set(row.id, target);
+        if (row.issue_key && !resolved.has(row.issue_key)) resolved.set(row.issue_key, target);
+      }
+    }
   }
   return resolved;
 }
@@ -488,7 +509,26 @@ export async function getBacklinks(
        ORDER BY source_item_id`,
       [workspace, targetItemId],
     );
-    return rowsOf(result).map(mapRow);
+    const localRows = rowsOf(result);
+    if (!hasCrossProjectAccessConfigured(workspace)) {
+      return localRows.map(mapRow);
+    }
+    const crossResult = await db.query(
+      `SELECT * FROM tracker_relationship_index
+       WHERE target_item_id = $1
+       ORDER BY source_item_id`,
+      [targetItemId],
+    );
+    const seen = new Set(localRows.map((r) => `${r.source_item_id}|${r.source_field_id}`));
+    const merged = [...localRows];
+    for (const r of rowsOf(crossResult)) {
+      const key = `${r.source_item_id}|${r.source_field_id}`;
+      if (!seen.has(key) && r?.workspace && canAccessProjectSessions(workspace, r.workspace)) {
+        seen.add(key);
+        merged.push(r);
+      }
+    }
+    return merged.map(mapRow);
   } catch (err) {
     logger.main.warn('[trackerRelationshipIndexStore] getBacklinks failed for', targetItemId, err);
     return [];
