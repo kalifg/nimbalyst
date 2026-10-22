@@ -79,6 +79,33 @@ describe('Cursor Agent edit snapshots', () => {
   });
 });
 
+describe('Cursor Agent MCP records', () => {
+  it('preserves the canonical server/tool name and nested arguments', () => {
+    const [event] = mapCursorRecord({
+      type: 'tool_call',
+      subtype: 'started',
+      call_id: 'meta-1',
+      tool_call: {
+        mcpToolCall: {
+          args: {
+            providerIdentifier: 'plugin-103f1ca7c7e57be5f7b44b2b-nimbalyst',
+            toolName: 'update_session_meta',
+            args: { phase: 'validating' },
+          },
+        },
+      },
+    });
+    expect(event).toEqual({
+      type: 'tool_call',
+      toolCall: {
+        id: 'meta-1',
+        name: 'mcp__nimbalyst__update_session_meta',
+        arguments: { phase: 'validating' },
+      },
+    });
+  });
+});
+
 describe('Grok Build edit snapshots', () => {
   it('emits none, because its "before" text is a fragment and not the file', () => {
     // Grok's diff block carries only the replaced substring. Writing that as a

@@ -74,7 +74,7 @@ describe('headless CLI model catalogs', () => {
     childProcessMocks.execFile.mockImplementation((_command, _args, _options, callback) => {
       queueMicrotask(() => callback(
         null,
-        'Available models\n\nauto - Auto (current, default)\ngpt-5.3-codex - Codex 5.3\n',
+        'Available models\n\nauto - Auto (current, default)\ngpt-5.3-codex - Codex 5.3\nclaude-opus-5-5-high - Claude Opus 5.5 1M High\n',
         '',
       ));
     });
@@ -82,6 +82,7 @@ describe('headless CLI model catalogs', () => {
     await expect(CursorAgentProvider.getModels()).resolves.toEqual([
       { id: 'cursor-agent:auto', name: 'Auto', provider: 'cursor-agent' },
       { id: 'cursor-agent:gpt-5.3-codex', name: 'Codex 5.3', provider: 'cursor-agent' },
+      { id: 'cursor-agent:claude-opus-5-5-high', name: 'Claude Opus 5.5 1M High', provider: 'cursor-agent', contextWindow: 1_000_000 },
     ]);
     expect(childProcessMocks.execFile).toHaveBeenCalledWith(
       'cursor-agent',
