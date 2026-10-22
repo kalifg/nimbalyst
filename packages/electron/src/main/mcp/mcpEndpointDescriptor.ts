@@ -31,7 +31,7 @@ export interface WriteDescriptorParams {
   workspaces?: EndpointWorkspace[];
 }
 
-function descriptorPath(): string {
+export function getMcpEndpointDescriptorPath(): string {
   return path.join(app.getPath('userData'), 'mcp-endpoint.json');
 }
 
@@ -46,7 +46,7 @@ export function writeMcpEndpointDescriptor(params: WriteDescriptorParams): void 
       schemaVersion: params.schemaVersion,
       workspaces: params.workspaces ?? [],
     };
-    const file = descriptorPath();
+    const file = getMcpEndpointDescriptorPath();
     // Write with 0600 so only the user can read the token.
     fs.writeFileSync(file, JSON.stringify(payload, null, 2), { mode: 0o600 });
     // writeFileSync's mode only applies on create; enforce on existing files too.
@@ -64,7 +64,7 @@ export function writeMcpEndpointDescriptor(params: WriteDescriptorParams): void 
 /** Remove the descriptor on quit. Best-effort: never throws. */
 export function removeMcpEndpointDescriptor(): void {
   try {
-    fs.rmSync(descriptorPath(), { force: true });
+    fs.rmSync(getMcpEndpointDescriptorPath(), { force: true });
   } catch {
     /* non-fatal */
   }

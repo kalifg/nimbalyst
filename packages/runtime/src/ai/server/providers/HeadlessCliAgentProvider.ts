@@ -46,6 +46,7 @@ export interface HeadlessCliEnvironmentLoaders {
   shellEnvironmentLoader: (() => Record<string, string> | null) | null;
   enhancedPathLoader: (() => string) | null;
   executablePathLoader: (() => string | null) | null;
+  mcpEndpointDescriptorPathLoader?: (() => string) | null;
 }
 
 /** Merge the login shell and enhanced PATH, then scrub credentials for turns and model discovery. */
@@ -228,6 +229,11 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
     return buildHeadlessChildEnvironment(this.getLoaders());
   }
 
+  /** Provider-specific host metadata that must exist before the turn starts. */
+  protected async applyInitialSessionMetadata(_sessionId?: string): Promise<void> {
+    // Most headless protocols rely entirely on update_session_meta.
+  }
+
   async *sendMessage(
     message: string,
     documentContext?: DocumentContext,
@@ -308,7 +314,11 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
         systemPrompt,
         mcpServers,
         permissionMode: permission.permissionMode ?? undefined,
-        raw: { permissionsPath: documentContext?.permissionsPath },
+        raw: {
+          permissionsPath: documentContext?.permissionsPath,
+          nimbalystSessionId: sessionId,
+          mcpEndpointDescriptorPath: this.getLoaders().mcpEndpointDescriptorPathLoader?.(),
+        },
       };
       const session = isResumedSession
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
@@ -320,6 +330,7 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
       if (sessionId && session.id && session.id !== existingSessionId) {
         this.sessions.captureSessionId(sessionId, session.id);
       }
+      await this.applyInitialSessionMetadata(sessionId);
 
       this._initData = {
         // A protocol that can observe the agent's model wins over the one we
@@ -384,6 +395,12 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
                 content: item.event.content,
                 isComplete: true,
                 usage: item.event.usage,
+                ...(item.event.contextFillTokens !== undefined
+                  ? { contextFillTokens: item.event.contextFillTokens }
+                  : {}),
+                ...(item.event.contextWindow !== undefined
+                  ? { contextWindow: item.event.contextWindow }
+                  : {}),
               };
               break;
             case 'error':

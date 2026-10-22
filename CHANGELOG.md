@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Cursor Agent sessions can use Nimbalyst tools and update their session phase.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Cursor Agent shows how full the context window is when the model name states its size.
 
 ### Removed
 <!-- Removed features go here -->
