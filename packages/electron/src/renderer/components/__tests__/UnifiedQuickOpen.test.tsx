@@ -13,6 +13,7 @@ import {
   type SharedDocument,
 } from '../../store/atoms/collabDocuments';
 import { windowModeAtom } from '../../store/atoms/windowMode';
+import { dialogRef } from '../../contexts/DialogContext';
 import { openNavigationDialogRequestAtom } from '../../store/atoms/appCommands';
 
 const { openUnifiedQuickOpenMock } = vi.hoisted(() => ({
@@ -702,4 +703,18 @@ describe('UnifiedQuickOpen — Team tab', () => {
       );
     });
   });
+it('routes the About local-mod entry to its registered dialog rather than file search', () => {
+  const store = createStore();
+  store.set(activeWorkspacePathAtom, WORKSPACE);
+  const previous = dialogRef.current;
+  const open = vi.fn();
+  dialogRef.current = { open } as unknown as NonNullable<typeof dialogRef.current>;
+  try {
+    renderKeyboardHandler(store);
+    act(() => { store.set(openNavigationDialogRequestAtom, { version: 1, dialogId: 'local-mod-queue' }); });
+    expect(open).toHaveBeenCalledWith('local-mod-queue', {});
+    expect(openUnifiedQuickOpenMock).not.toHaveBeenCalled();
+  } finally { dialogRef.current = previous; }
+});
+
 });

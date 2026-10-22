@@ -1,3 +1,4 @@
+import { withLocalModWork } from './localModHandoff';
 /**
  * PGLite implementation of QueuedPromptsStore
  *
@@ -214,7 +215,7 @@ export function createPGLiteQueuedPromptsStore(
   };
 
   return {
-    async create(input: CreateQueuedPromptInput): Promise<QueuedPrompt> {
+    create: withLocalModWork(async (input: CreateQueuedPromptInput): Promise<QueuedPrompt> => {
       await ensureReady();
 
       const { rows } = await db.query<any>(
@@ -236,7 +237,7 @@ export function createPGLiteQueuedPromptsStore(
 
       console.log(`[QueuedPromptsStore] Created prompt ${input.id} for session ${input.sessionId}`);
       return rowToQueuedPrompt(rows[0]);
-    },
+    }),
 
     async get(id: string): Promise<QueuedPrompt | null> {
       await ensureReady();
@@ -310,7 +311,7 @@ export function createPGLiteQueuedPromptsStore(
       return rows.length;
     },
 
-    async claim(id: string): Promise<QueuedPrompt | null> {
+    claim: withLocalModWork(async (id: string): Promise<QueuedPrompt | null> => {
       await ensureReady();
 
       // ATOMIC: Only update if status is still 'pending'
@@ -330,7 +331,7 @@ export function createPGLiteQueuedPromptsStore(
 
       console.log(`[QueuedPromptsStore] claim: successfully claimed prompt ${id}`);
       return rowToQueuedPrompt(rows[0]);
-    },
+    }),
 
     async complete(id: string): Promise<void> {
       await ensureReady();

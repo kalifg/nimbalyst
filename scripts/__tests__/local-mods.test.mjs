@@ -1,0 +1,264 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createSelection,
+  identity,
+  hashBundle,
+  verifyManifest,
+  installBundle,
+} from "../local-mods/core.mjs";
+
+const sha = (c) => c.repeat(40);
+const patch = (branch, revision) => ({
+  branch: `MD/${branch}`,
+  sha: sha(revision),
+  note: branch,
+});
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "nim-mods-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = join(root, "Nimbalyst.app"),
+    staged = join(root, "staged.app");
+  for (const [path, content] of [
+    [app, "old"],
+    [staged, "new"],
+  ]) {
+    await mkdir(join(path, "Contents/Resources"), { recursive: true });
+    await mkdir(join(path, "Contents/MacOS"), { recursive: true });
+    await writeFile(join(path, "Contents/Resources/app.asar"), content);
+    await writeFile(join(path, "Contents/Info.plist"), content);
+    await writeFile(join(path, "Contents/MacOS/Nimbalyst"), content, {
+      mode: 0o755,
+    });
+    await writeFile(
+      join(path, "Contents/Resources/build-patches.json"),
+      JSON.stringify({ base: sha("a"), patches: [patch("one", "b")] })
+    );
+  }
+  return { root, app, staged, previous: join(root, "previous.app") };
+}
+
+test("approval binds the full selection; excluded updates retain installed revisions", () => {
+  const queue = {
+    base: sha("a"),
+    installed: [patch("one", "b"), patch("retained", "c")],
+    available: [patch("one", "d"), patch("new", "e")],
+  };
+  const selected = createSelection(queue, ["MD/new"]);
+  assert.deepEqual(
+    selected.patches.map((p) => [p.branch, p.sha]),
+    [
+      ["MD/new", sha("e")],
+      ["MD/one", sha("b")],
+      ["MD/retained", sha("c")],
+    ]
+  );
+  assert.notEqual(
+    identity(selected),
+    identity(createSelection(queue, ["MD/one", "MD/new"]))
+  );
+  assert.notEqual(
+    identity(selected),
+    identity({ ...selected, base: sha("f") })
+  );
+  assert.throws(() => createSelection(queue, ["MD/missing"]), /available/);
+  assert.throws(
+    () => createSelection(queue, ["MD/new", "MD/new"]),
+    /duplicate/i
+  );
+  assert.throws(
+    () =>
+      verifyManifest(
+        { ...selected, patches: selected.patches.slice(1) },
+        selected
+      ),
+    /match/
+  );
+});
+
+test("artifact replacement blocks install before changing the running bundle", async (t) => {
+  const paths = await fixture(t),
+    expected = await hashBundle(paths.staged);
+  await writeFile(join(paths.staged, "Contents/Info.plist"), "replacement");
+  await assert.rejects(
+    installBundle({
+      ...paths,
+      expectedHash: expected,
+      authorized: async () => true,
+      waitForExit: async () => {},
+      launch: async () => true,
+    }),
+    /changed/
+  );
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+});
+
+test("revocation during exit wait preserves the current app; failed launch rolls back", async (t) => {
+  const paths = await fixture(t),
+    expectedHash = await hashBundle(paths.staged);
+  let permission = true;
+  await assert.rejects(
+    installBundle({
+      ...paths,
+      expectedHash,
+      authorized: async () => permission,
+      waitForExit: async () => {
+        permission = false;
+      },
+      launch: async () => true,
+    }),
+    /revoked/
+  );
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+  const launches = [];
+  await assert.rejects(
+    installBundle({
+      ...paths,
+      expectedHash,
+      authorized: async () => true,
+      waitForExit: async () => {},
+      launch: async (path) => {
+        launches.push(path);
+        return launches.length > 1;
+      },
+    }),
+    /rolled back/
+  );
+  assert.equal(launches.length, 2);
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+});
+
+test("successful installation keeps a previous bundle and requires verified launch", async (t) => {
+  const paths = await fixture(t),
+    expectedHash = await hashBundle(paths.staged);
+  let verified = false;
+  await installBundle({
+    ...paths,
+    expectedHash,
+    authorized: async () => true,
+    waitForExit: async () => {},
+    launch: async (path) => {
+      assert.equal(path, paths.app);
+      verified = true;
+      return true;
+    },
+  });
+  assert.equal(verified, true);
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "new"
+  );
+  assert.equal(
+    await readFile(join(paths.previous, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+});
+
+test("the real build worker stops on failed validation without packaging or changing the installed app", async (t) => {
+  const { run, writeJson } = await import("../local-mods/core.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const paths = await fixture(t),
+    repo = join(paths.root, "repo"),
+    bin = join(paths.root, "bin");
+  await mkdir(repo);
+  await mkdir(bin);
+  const git = (...args) => run("git", ["-C", repo, ...args]);
+  await git("init", "-b", "main");
+  await git(
+    "-c",
+    "user.name=Michael Dwyer",
+    "-c",
+    "user.email=mdwyer@michaelmdwyer.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture"
+  );
+  const base = await git("rev-parse", "HEAD");
+  const record = join(paths.root, "commands");
+  await writeFile(
+    join(bin, "pnpm"),
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CHECK_RECORD"\ncase "$*" in *typecheck:prepush*) exit 17;; esac\n',
+    { mode: 0o755 }
+  );
+  const root = join(paths.root, "state/nimbalyst-update/mod-queue/request");
+  const request = {
+    id: "request",
+    repo,
+    worktree: join(paths.root, "build-worktree"),
+    staged: paths.staged + "-unused",
+    appsDirectory: paths.root,
+    selection: { base, patches: [] },
+  };
+  await writeJson(join(root, "request.json"), request);
+  await assert.rejects(
+    run(
+      process.execPath,
+      [
+        fileURLToPath(new URL("../local-mods/worker.mjs", import.meta.url)),
+        "build",
+        join(root, "request.json"),
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: bin + ":" + process.env.PATH,
+          CHECK_RECORD: record,
+        },
+      }
+    ),
+    /failed/
+  );
+  const status = JSON.parse(await readFile(join(root, "status.json"), "utf8"));
+  assert.equal(status.phase, "failed");
+  assert.match(status.error, /pnpm failed/);
+  assert.doesNotMatch(await readFile(record, "utf8"), /build:mac:local/);
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+  await assert.rejects(readFile(join(root, "install-consent.json")), {
+    code: "ENOENT",
+  });
+  await assert.rejects(
+    readFile(join(paths.root, "state/nimbalyst-update/lock/mod-queue-owner")),
+    { code: "ENOENT" }
+  );
+});
+
+test("an app that cannot be confirmed closed is retained in place, with its previous bundle available", async (t) => {
+  const paths = await fixture(t),
+    expectedHash = await hashBundle(paths.staged);
+  await assert.rejects(
+    installBundle({
+      ...paths,
+      expectedHash,
+      authorized: async () => true,
+      waitForExit: async () => {},
+      launch: async () => {
+        throw new Error("Process is still running");
+      },
+    }),
+    /previous app retained/
+  );
+  assert.equal(
+    await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
+    "new"
+  );
+  assert.equal(
+    await readFile(join(paths.previous, "Contents/Resources/app.asar"), "utf8"),
+    "old"
+  );
+});

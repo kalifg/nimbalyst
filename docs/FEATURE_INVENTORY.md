@@ -547,7 +547,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Sound notifications
 - Auto-updater with toast notification
 - Deferred restart (waits for active AI sessions)
-- Opt-in macOS local-build queue: with the companion local installer, approve a staged build for the next quit/reopen or restart; approval is bound to that build, and activation happens before sessions or databases open.
+- Local macOS fork builds: About → kalifg mods → Manage mods lists pending and installed revisions, supports selective or all-mod approval, and rebuilds, validates, installs, restarts, and verifies an exact approved selection. Restart when idle is an optional per-update choice with cancellation and a final activity check; failed builds or validation preserve the running app. Requires the local source repository and Node 24 toolchain; not enabled in official builds.
 - Linux `.deb` package for Debian and Ubuntu, which starts on Ubuntu 24.04 and later where the AppImage is blocked by AppArmor's user-namespace restriction
 - SQLite for new installs and migration from existing PGLite databases, retaining original data and recovery copies; alpha installs under 256 MiB are migrated automatically at startup when a staged rollout reaches them; backup and recovery controls in Database settings
 

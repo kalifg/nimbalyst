@@ -1,3 +1,4 @@
+import { registerLocalModQueueHandlers, acknowledgeLocalModBoot } from './ipc/LocalModQueueHandlers';
 import { app, BrowserWindow, dialog, nativeImage, nativeTheme, session, shell } from 'electron';
 import { handOffApprovedLocalBuild } from './services/localFixInstallQueue';
 import {
@@ -1515,6 +1516,8 @@ app.whenReady().then(async () => {
             platform: process.platform,
             executablePath: process.execPath,
             pid: process.pid,
+            coordinatedUpdate: fs.existsSync(path.join(process.resourcesPath, 'local-mods/worker.mjs'))
+                || process.argv.includes('--local-mods-receipt'),
         });
         if (localBuildInstallHandoff) {
             app.quit();
@@ -2640,6 +2643,7 @@ app.whenReady().then(async () => {
         throw new Error('AI session store unavailable after database initialization');
     }
     aiService = new AIService(runtimeSessionStore);
+    await registerLocalModQueueHandlers();
     markEnd('ai-service-init');
 
     // Recovery sweep: any queued_prompts row that was 'executing' when the
@@ -3195,6 +3199,7 @@ app.whenReady().then(async () => {
 
     // Mark boot as complete - all critical initialization is done
     markBootComplete();
+    await acknowledgeLocalModBoot();
 
     // Auto-update marketplace extensions (fire-and-forget, don't block startup)
     runExtensionAutoUpdate();
