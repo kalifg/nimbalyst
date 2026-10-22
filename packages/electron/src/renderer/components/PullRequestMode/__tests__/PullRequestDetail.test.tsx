@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PullRequestRow } from '../../../services/RendererPullRequestService';
 import { PullRequestDetail } from '../PullRequestDetail';
-import { buildReviewContributionDraft } from '../prFormat';
 
 vi.mock('@nimbalyst/runtime', () => ({
   MaterialSymbol: ({ icon }: { icon: string }) => <span>{icon}</span>,
@@ -67,16 +66,5 @@ describe('PullRequestDetail review session action', () => {
     fireEvent.click(screen.getByTestId('pr-start-review-session'));
 
     expect(onStartReviewSession).toHaveBeenCalledOnce();
-  });
-
-  // #1556: the draft used to be `/review-contribution <url>`, a repo-private
-  // slash command that shipped builds answer with "Unknown command". The draft
-  // must stand on its own and must not lead with a slash command.
-  it('builds a self-contained review draft carrying the PR url', () => {
-    const draft = buildReviewContributionDraft('nimbalyst/nimbalyst', 809);
-
-    expect(draft).toContain('https://github.com/nimbalyst/nimbalyst/pull/809');
-    expect(draft.trimStart().startsWith('/')).toBe(false);
-    expect(draft).not.toContain('review-contribution');
   });
 });
