@@ -31,6 +31,7 @@ import { isToolLikeMessage } from '@nimbalyst/runtime/ui/AgentTranscript/utils/m
 import type { AIInputRef } from './AIInput';
 import { SessionAIInput } from './SessionAIInput';
 import { PromptQueueList } from './PromptQueueList';
+import { PromptTemplateSourceNote } from './PromptTemplateSourceNote';
 import { TranscriptEmbeddedFileCard } from './TranscriptEmbeddedFileCard';
 import { getDiffPeekSizeForInteractiveWidgetHost } from './interactiveWidgetHostProxy';
 import { createFeedbackComposeHost } from '../FeedbackRequest/createFeedbackComposeHost';
@@ -2751,6 +2752,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       />
 
       {/* Note: All interactive prompts (ToolPermission, ExitPlanMode, AskUserQuestion) use inline widgets in transcript */}
+
+      <PromptTemplateSourceNote sessionId={sessionId} />
 
       {/* Input area — wrapped so the draftInput subscription doesn't
           re-render the entire SessionTranscript on every keystroke. */}
