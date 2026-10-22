@@ -15,6 +15,7 @@ const TOOL_CALL_KEYS: Readonly<Record<string, string>> = Object.freeze({
   grepToolCall: 'grep',
   searchToolCall: 'search',
   todoToolCall: 'todo',
+  taskToolCall: 'task',
   mcpToolCall: 'mcp',
 });
 
