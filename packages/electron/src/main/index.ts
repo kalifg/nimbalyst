@@ -74,6 +74,7 @@ import { registerUsageAnalyticsHandlers } from './ipc/UsageAnalyticsHandlers';
 import { registerWorktreeHandlers } from './ipc/WorktreeHandlers';
 import { registerPullRequestHandlers, stopPullRequestPollScheduler } from './ipc/PullRequestHandlers';
 import { registerGithubIssueHandlers } from './ipc/GithubIssueHandlers';
+import { registerPromptTemplateHandlers } from './ipc/PromptTemplateHandlers';
 import { registerReadReceiptHandlers } from './ipc/ReadReceiptHandlers';
 import { registerTrackerPersonalStateHandlers } from './ipc/TrackerPersonalStateHandlers';
 import { registerTrackerPageLinkHandlers } from './ipc/TrackerPageLinkHandlers';
@@ -1756,6 +1757,7 @@ app.whenReady().then(async () => {
     registerWorktreeHandlers();
     registerPullRequestHandlers();
     registerGithubIssueHandlers();
+    registerPromptTemplateHandlers();
     registerReadReceiptHandlers();
     registerTrackerPersonalStateHandlers();
     registerTrackerPageLinkHandlers();

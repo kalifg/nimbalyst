@@ -10,6 +10,7 @@ export type ApplicationSettingsCategory =
   | 'agent-features'
   | 'cloudflare-sandboxes'
   | 'beta-features'
+  | 'pr-review-prompt'
   | 'claude-code'
   | 'claude'
   | 'openai'
@@ -61,6 +62,7 @@ export type ProjectSettingsCategory =
   | 'project-ai-providers'
   | 'project-mcp-servers'
   | 'project-github'
+  | 'project-pr-review-prompt'
   | 'project-extensions';
 
 export type RegisteredSettingsCategory =
@@ -143,6 +145,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'voice-mode', scope: 'application', group: 'Application', label: 'Voice Mode', icon: 'mic', isAlpha: true },
   { id: 'agent-features', scope: 'application', group: 'Application', label: 'Agent Features', icon: 'science', isAlpha: true },
   { id: 'cloudflare-sandboxes', scope: 'application', group: 'Application', label: 'Cloudflare Sandboxes', icon: 'cloud', isAlpha: true, isAvailable: developerOnly },
+  { id: 'pr-review-prompt', scope: 'application', group: 'Application', label: 'PR Review Prompt', icon: 'rate_review' },
   { id: 'advanced', scope: 'application', group: 'Application', label: 'Advanced', icon: 'settings' },
   { id: 'database', scope: 'application', group: 'Application', label: 'Database', icon: 'database', isAlpha: true, isAvailable: developerOnly },
   { id: 'beta-features', scope: 'application', group: 'Application', label: 'Beta Features', icon: 'biotech', isAvailable: () => false },
@@ -176,6 +179,7 @@ const builtinSettingsRouteDefinitions: readonly Omit<BuiltinSettingsRoute, 'sour
   { id: 'project-ai-providers', scope: 'project', group: 'Project', label: 'AI Providers', icon: 'smart_toy' },
   { id: 'project-mcp-servers', scope: 'project', group: 'Project', label: 'MCP Servers', icon: 'dns' },
   { id: 'project-github', scope: 'project', group: 'Project', label: 'GitHub', icon: 'merge', isAvailable: developerOnly },
+  { id: 'project-pr-review-prompt', scope: 'project', group: 'Project', label: 'PR Review Prompt', icon: 'rate_review' },
   { id: 'project-extensions', scope: 'project', group: 'Project', label: 'Extensions', icon: 'extension' },
 ] as const;
 
