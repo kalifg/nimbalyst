@@ -28,13 +28,21 @@ let logWrites = Promise.resolve();
 const log = (text) => {
   logWrites = logWrites.then(() => appendFile(logPath, text));
 };
-const cmd = (command, args, cwd = request.worktree, extraEnv = {}) =>
-  run(command, args, {
-    cwd,
-    env: { ...process.env, ...extraEnv },
-    signal: controller.signal,
-    log,
-  });
+let diagnostic = { stage: mode === "build" ? "compose" : "install" };
+const cmd = async (command, args, cwd = request.worktree, extraEnv = {}) => {
+  log(`\n$ ${[command, ...args].join(" ")}\n`);
+  try {
+    return await run(command, args, {
+      cwd,
+      env: { ...process.env, ...extraEnv },
+      signal: controller.signal,
+      log,
+    });
+  } catch (error) {
+    error.command = [command, ...args];
+    throw error;
+  }
+};
 const status = (phase, extra = {}) =>
   writeJson(statusPath, { phase, ...extra });
 let lock,
@@ -73,6 +81,8 @@ try {
       request.repo
     );
     for (const patch of request.selection.patches) {
+      diagnostic = { stage: "compose", mod: patch };
+      log(`\nMerging ${patch.branch} at ${patch.sha}\n`);
       try {
         await cmd("git", ["merge", "--no-ff", "--no-edit", patch.sha]);
       } catch (error) {
@@ -86,10 +96,14 @@ try {
             join(root, name)
           );
           for (const [i, stage] of [2, 1, 3].entries()) {
-            const content = await run("git", ["show", `:${stage}:CHANGELOG.md`], {
-              cwd: request.worktree,
-              signal: controller.signal,
-            });
+            const content = await run(
+              "git",
+              ["show", `:${stage}:CHANGELOG.md`],
+              {
+                cwd: request.worktree,
+                signal: controller.signal,
+              }
+            );
             await writeFile(paths[i], content + "\n");
           }
           const merged = await run(
@@ -97,7 +111,10 @@ try {
             ["merge-file", "--union", "-p", ...paths],
             { cwd: request.worktree, signal: controller.signal }
           );
-          await writeFile(join(request.worktree, "CHANGELOG.md"), merged + "\n");
+          await writeFile(
+            join(request.worktree, "CHANGELOG.md"),
+            merged + "\n"
+          );
           await cmd("git", ["add", "CHANGELOG.md"]);
           unresolved = await cmd("git", [
             "diff",
@@ -106,16 +123,21 @@ try {
           ]);
         }
         if (unresolved !== "") {
+          error.conflicts = unresolved.split("\n").filter(Boolean);
           await cmd("git", ["merge", "--abort"]).catch(() => {});
           throw error;
         }
         await cmd("git", ["-c", "core.editor=true", "commit", "--no-edit"]);
       }
     }
+    diagnostic = { stage: "dependencies" };
     await cmd("pnpm", ["install", "--frozen-lockfile"]);
     await status("validating");
+    diagnostic = { stage: "typecheck" };
     await cmd("pnpm", ["run", "typecheck:prepush"]);
+    diagnostic = { stage: "script checks" };
     await cmd("pnpm", ["run", "test:prepush-gate"]);
+    diagnostic = { stage: "tests" };
     await cmd("pnpm", [
       "run",
       "test:prepush",
@@ -126,6 +148,7 @@ try {
     const manifestPath = join(root, "build-patches.json");
     await writeJson(manifestPath, request.selection);
     await status("rebuilding");
+    diagnostic = { stage: "package" };
     await cmd(
       "pnpm",
       ["run", "build:mac:local"],
@@ -133,6 +156,7 @@ try {
       { NIMBALYST_BUILD_PATCHES_FILE: manifestPath }
     );
     await status("validating");
+    diagnostic = { stage: "verify artifact" };
     const arch = process.arch;
     const built = join(
       request.worktree,
@@ -291,7 +315,16 @@ try {
   }
 } catch (error) {
   log("\n" + String(error.stack || error) + "\n");
-  await status("failed", { error: error.message, operation: mode });
+  await status("failed", {
+    error: error.message,
+    operation: mode,
+    failure: {
+      ...diagnostic,
+      error: error.message,
+      conflicts: error.conflicts || [],
+      command: error.command,
+    },
+  });
   if (mode === "install") {
     try {
       process.kill(request.parentPid, 0);

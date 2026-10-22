@@ -6,6 +6,8 @@ import type {
   LocalMod,
 } from "../../../shared/localMods";
 import "./LocalModQueueDialog.css";
+import { LocalModBuildLog } from "./LocalModBuildLog";
+import { LocalModRepairPanel } from "./LocalModRepairPanel";
 
 const titles: Record<ModPhase, string> = {
   review: "One update, start to finish",
@@ -481,6 +483,17 @@ export function LocalModQueueDialog({
               </p>
             )}
           </aside>
+          {phase === "failed" && state && (
+            <LocalModRepairPanel key={state.requestId} state={state} />
+          )}
+          {state?.logAvailable && state.requestId && (
+            <LocalModBuildLog
+              key={state.requestId}
+              requestId={state.requestId}
+              phase={phase}
+              onFullLog={() => void invoke({ action: "log" })}
+            />
+          )}
           <details className="local-mods-details">
             <summary>Selection, build & update details</summary>
             <p>
@@ -518,7 +531,7 @@ export function LocalModQueueDialog({
               app-wide handoff guard. Unknown activity blocks installation.
             </p>
           </details>
-          {(error || state?.error) && (
+          {(error || (state?.error && phase !== "failed")) && (
             <div className="local-mods-error" role="alert">
               {error || state?.error}
             </div>

@@ -111,6 +111,114 @@ async function setup() {
 }
 
 describe("local mod requests", () => {
+  it("bounds log tails, rejects stale requests, and reopens one durable repair draft without restarting the update", async () => {
+    const t = await setup();
+    await t.service.command({
+      action: "update",
+      queueId: t.service.state.queue!.id,
+      selected: ["MD/one"],
+    });
+    const { root, request } = await t.readRequest();
+    const failure = {
+      stage: "compose",
+      mod: request.selection.patches[0],
+      conflicts: ["file.txt"],
+      command: ["git", "merge", "--no-ff", "--no-edit", t.latest],
+      error: "merge failed",
+    };
+    await core.writeJson(join(root, "status.json"), {
+      phase: "failed",
+      error: failure.error,
+      failure,
+    });
+    await t.tick();
+    await writeFile(
+      join(root, "update.log"),
+      "old line\n".repeat(20000) +
+        "\u001b[31m<script>conflict</script>\u001b[0m\n"
+    );
+    const tail = await t.service.readLog(request.id);
+    expect(tail.truncated).toBe(true);
+    expect(tail.text.split("\n").length).toBeLessThanOrEqual(201);
+    expect(tail.text).toContain("<script>conflict</script>");
+    expect(tail.text).not.toContain("\u001b");
+    await expect(t.service.readLog("../another-request")).rejects.toThrow(
+      /changed/i
+    );
+    const sessions = new Set<string>();
+    const create = vi.fn(async (id: string) => {
+      sessions.add(id);
+    });
+    const open = vi.fn(async () => {});
+    Object.assign(t.options, {
+      repairSessions: {
+        create,
+        exists: async (id: string) => sessions.has(id),
+        open,
+      },
+    });
+    const draft = await t.service.prepareRepair(request.id);
+    expect(draft.prompt).toContain(t.latest);
+    expect(draft.prompt).toContain("file.txt");
+    expect(draft.workspacePath).not.toBe(t.options.repo);
+    expect(draft.workspacePath).not.toBe(request.worktree);
+    const input = {
+      requestId: request.id,
+      title: draft.title,
+      prompt: draft.prompt,
+    };
+    const [first, second] = await Promise.all([
+      t.service.launchRepair(input),
+      t.service.launchRepair(input),
+    ]);
+    expect(first.sessionId).toBe(second.sessionId);
+    expect(create).toHaveBeenCalledTimes(1);
+    const restored = new LocalModQueueService(t.options);
+    disposers.unshift(() => restored.dispose());
+    await restored.initialize();
+    expect((await restored.launchRepair(input)).sessionId).toBe(
+      first.sessionId
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalled();
+    expect(t.service.state.phase).toBe("failed");
+    expect(t.worker).toHaveBeenCalledTimes(1);
+    expect(t.quit).not.toHaveBeenCalled();
+    sessions.delete(first.sessionId);
+    await expect(restored.launchRepair(input)).rejects.toThrow(
+      /no longer exists/
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+  it("keeps legacy failures honest and does not attribute general validation failures to the last mod", async () => {
+    const t = await setup();
+    await t.service.command({
+      action: "update",
+      queueId: t.service.state.queue!.id,
+      selected: ["MD/one"],
+    });
+    const { root, request } = await t.readRequest();
+    await core.writeJson(join(root, "status.json"), {
+      phase: "failed",
+      error: "git failed",
+    });
+    await t.tick();
+    const legacy = await t.service.prepareRepair(request.id);
+    expect(legacy.prompt).toContain("Failed mod: unknown");
+    expect(legacy.prompt).toContain(t.latest);
+    await core.writeJson(join(root, "status.json"), {
+      phase: "failed",
+      error: "typecheck failed",
+      failure: { stage: "typecheck", error: "typecheck failed", conflicts: [] },
+    });
+    const restored = new LocalModQueueService(t.options);
+    disposers.unshift(() => restored.dispose());
+    await restored.initialize();
+    const validation = await restored.prepareRepair(request.id);
+    expect(validation.prompt).toContain("Failed mod: unknown");
+    expect(validation.prompt).toContain("typecheck");
+    expect(validation.title).not.toContain("MD/one");
+  });
   it("approval only never builds; changed revisions invalidate it without altering the live manifest", async () => {
     const t = await setup();
     const q = t.service.state.queue!;
