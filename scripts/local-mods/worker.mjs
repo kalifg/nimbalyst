@@ -76,27 +76,39 @@ try {
       try {
         await cmd("git", ["merge", "--no-ff", "--no-edit", patch.sha]);
       } catch (error) {
-        const unresolved = await cmd("git", [
+        let unresolved = await cmd("git", [
           "diff",
           "--name-only",
           "--diff-filter=U",
         ]);
-        if (unresolved !== "CHANGELOG.md") throw error;
-        const paths = ["ours", "base", "theirs"].map((name) =>
-          join(root, name)
-        );
-        for (const [i, stage] of [2, 1, 3].entries()) {
-          const content = await cmd("git", ["show", `:${stage}:CHANGELOG.md`]);
-          await writeFile(paths[i], content + "\n");
+        if (unresolved === "CHANGELOG.md") {
+          const paths = ["ours", "base", "theirs"].map((name) =>
+            join(root, name)
+          );
+          for (const [i, stage] of [2, 1, 3].entries()) {
+            const content = await run("git", ["show", `:${stage}:CHANGELOG.md`], {
+              cwd: request.worktree,
+              signal: controller.signal,
+            });
+            await writeFile(paths[i], content + "\n");
+          }
+          const merged = await run(
+            "git",
+            ["merge-file", "--union", "-p", ...paths],
+            { cwd: request.worktree, signal: controller.signal }
+          );
+          await writeFile(join(request.worktree, "CHANGELOG.md"), merged + "\n");
+          await cmd("git", ["add", "CHANGELOG.md"]);
+          unresolved = await cmd("git", [
+            "diff",
+            "--name-only",
+            "--diff-filter=U",
+          ]);
         }
-        const merged = await cmd("git", [
-          "merge-file",
-          "--union",
-          "-p",
-          ...paths,
-        ]);
-        await writeFile(join(request.worktree, "CHANGELOG.md"), merged + "\n");
-        await cmd("git", ["add", "CHANGELOG.md"]);
+        if (unresolved !== "") {
+          await cmd("git", ["merge", "--abort"]).catch(() => {});
+          throw error;
+        }
         await cmd("git", ["-c", "core.editor=true", "commit", "--no-edit"]);
       }
     }

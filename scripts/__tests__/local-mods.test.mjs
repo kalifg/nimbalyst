@@ -262,3 +262,95 @@ test("an app that cannot be confirmed closed is retained in place, with its prev
     "old"
   );
 });
+
+test("the build worker commits merges whose conflicts were auto-staged by git rerere.autoupdate", async (t) => {
+  const { run, writeJson } = await import("../local-mods/core.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const paths = await fixture(t),
+    repo = join(paths.root, "repo"),
+    bin = join(paths.root, "bin");
+  await mkdir(repo);
+  await mkdir(bin);
+  const git = (...args) =>
+    run("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=Michael Dwyer",
+      "-c",
+      "user.email=mdwyer@michaelmdwyer.com",
+      ...args,
+    ]);
+  await git("init", "-b", "main");
+  await git("config", "rerere.enabled", "true");
+  await git("config", "rerere.autoupdate", "true");
+  await writeFile(join(repo, "CHANGELOG.md"), "## [Unreleased]\n- base\n");
+  await git("add", "CHANGELOG.md");
+  await git("commit", "-m", "base");
+
+  await git("checkout", "-b", "MD/patch-one");
+  await writeFile(join(repo, "CHANGELOG.md"), "## [Unreleased]\n- patch one\n");
+  await git("add", "CHANGELOG.md");
+  await git("commit", "-m", "patch one");
+  const patchSha = await git("rev-parse", "HEAD");
+
+  await git("checkout", "main");
+  await writeFile(join(repo, "CHANGELOG.md"), "## [Unreleased]\n- main update\n");
+  await git("add", "CHANGELOG.md");
+  await git("commit", "-m", "main update");
+  const base = await git("rev-parse", "HEAD");
+
+  // Record a rerere resolution in a throwaway branch so rerere.autoupdate
+  // auto-stages CHANGELOG.md on the worker's merge while git merge still exits 1.
+  await git("checkout", "-b", "record-rerere", base);
+  await assert.rejects(git("merge", "--no-ff", "--no-edit", patchSha));
+  await writeFile(
+    join(repo, "CHANGELOG.md"),
+    "## [Unreleased]\n- main update\n- patch one\n"
+  );
+  await git("add", "CHANGELOG.md");
+  await git("commit", "--no-edit");
+  await git("checkout", "main");
+
+  const record = join(paths.root, "commands");
+  await writeFile(
+    join(bin, "pnpm"),
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CHECK_RECORD"\ncase "$*" in *typecheck:prepush*) exit 17;; esac\n',
+    { mode: 0o755 }
+  );
+  const root = join(paths.root, "state/nimbalyst-update/mod-queue/rerere-req");
+  const request = {
+    id: "rerere-req",
+    repo,
+    worktree: join(paths.root, "rerere-worktree"),
+    staged: paths.staged + "-unused",
+    appsDirectory: paths.root,
+    selection: {
+      base,
+      patches: [{ branch: "MD/patch-one", sha: patchSha, note: "patch one" }],
+    },
+  };
+  await writeJson(join(root, "request.json"), request);
+  await assert.rejects(
+    run(
+      process.execPath,
+      [
+        fileURLToPath(new URL("../local-mods/worker.mjs", import.meta.url)),
+        "build",
+        join(root, "request.json"),
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: bin + ":" + process.env.PATH,
+          CHECK_RECORD: record,
+        },
+      }
+    ),
+    /failed/
+  );
+  // Proof that the git merge succeeded past rerere.autoupdate and reached pnpm install + typecheck:prepush
+  const recordedCommands = await readFile(record, "utf8");
+  assert.match(recordedCommands, /install --frozen-lockfile/);
+  assert.match(recordedCommands, /run typecheck:prepush/);
+});
