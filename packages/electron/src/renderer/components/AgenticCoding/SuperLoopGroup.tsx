@@ -39,6 +39,7 @@ interface SuperLoopGroupProps {
   onToggle: () => void;
   onMultiSelect?: (e: React.MouseEvent) => void;
   activeSessionId: string | null;
+  selectedSessionIds?: ReadonlySet<string>;
   onSessionSelect: (sessionId: string, e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
   onArchive?: () => void;
   onUnarchive?: () => void;
@@ -164,11 +165,12 @@ const SuperIterationRow: React.FC<{
   iteration: SuperIteration;
   learning?: SuperLearning;
   isActive: boolean;
+  isSelected?: boolean;
   onSelect: (e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
-}> = memo(({ iteration, learning, isActive, onSelect }) => (
+}> = memo(({ iteration, learning, isActive, isSelected, onSelect }) => (
   <div
-    className={`super-loop-iteration-item flex items-center gap-2 py-1.5 px-3 mr-2 mb-0.5 cursor-pointer rounded transition-colors duration-150 select-none ${
-      isActive ? 'bg-[var(--nim-bg-selected)]' : 'hover:bg-[var(--nim-bg-hover)]'
+    className={`super-loop-iteration-item ${isSelected ? 'selected' : ''} flex items-center gap-2 py-1.5 px-3 mr-2 mb-0.5 cursor-pointer rounded transition-colors duration-150 select-none ${
+      isActive || isSelected ? 'bg-[var(--nim-bg-selected)]' : 'hover:bg-[var(--nim-bg-hover)]'
     } focus:outline-2 focus:outline-[var(--nim-border-focus)] focus:outline-offset-[-2px]`}
     onClick={onSelect}
     role="button"
@@ -249,6 +251,7 @@ export const SuperLoopGroup: React.FC<SuperLoopGroupProps> = memo(({
   onToggle,
   onMultiSelect,
   activeSessionId,
+  selectedSessionIds,
   onSessionSelect,
   onArchive,
   onUnarchive,
@@ -670,6 +673,7 @@ export const SuperLoopGroup: React.FC<SuperLoopGroupProps> = memo(({
                   iteration={iteration}
                   learning={learning}
                   isActive={iteration.sessionId === activeSessionId}
+                  isSelected={selectedSessionIds?.has(iteration.sessionId)}
                   onSelect={(e) => onSessionSelect(iteration.sessionId, e)}
                 />
               );
