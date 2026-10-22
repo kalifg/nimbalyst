@@ -248,10 +248,7 @@ export class LocalModQueueService {
           id,
           queueId: queue.id,
           selection,
-          previousManifest: {
-            base: queue.installedBase,
-            patches: queue.installed,
-          },
+          previousManifest: await this.options.readInstalled(),
           repo: this.options.repo,
           worktree: join(
             this.options.home,

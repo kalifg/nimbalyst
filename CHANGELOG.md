@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Local fork builds can review and approve mods, rebuild and validate, then install and restart from About, with an optional restart when idle.
+- Local fork builds can review and approve mods, rebuild, validate, install, and restart from About, with optional idle restart and recovery for existing builds.
 - Local macOS builds can install an approved staged update on the next intentional restart.
 - Locally patched builds list their patches in the About window, with links to the upstream issues and pull requests
 

@@ -47,8 +47,8 @@ async function setup() {
   await git("update-ref", "refs/heads/MD/one", latest);
   await writeFile(manifest, "MD/one\t-\t-\tlocal\tUseful mod\n");
   const installed: ModSelection = {
-    base: old,
-    patches: [{ branch: "MD/one", sha: old }],
+    base: old.slice(0, 9),
+    patches: [{ branch: "MD/one", sha: old.slice(0, 9) }],
   };
   const quit = vi.fn(),
     freeze = vi.fn(() => vi.fn()),
@@ -119,6 +119,9 @@ describe("local mod requests", () => {
       queueId: q.id,
       selected: ["MD/one"],
     });
+    expect((await t.readRequest()).request.previousManifest).toEqual(
+      await t.options.readInstalled()
+    );
     expect(t.worker).not.toHaveBeenCalled();
     expect(t.service.state.selection?.patches[0].sha).toBe(t.latest);
     await t.git("update-ref", "refs/heads/MD/one", t.old);
