@@ -29,6 +29,7 @@ import { resolveClaudeExecutablePath, isClaudeExecutableInstalled } from './clau
 import { resolveClaudeCliSupportsPluginDir } from './claudeCliPluginSupport';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
 import { resolveAttachmentStagingAllowDirectories } from '../attachments/attachmentStagingRoot';
+import { getAdditionalDirectoriesForWorkspace } from '../../utils/workspaceDetection';
 import { resolveClaudePermissionHookScriptPath } from './claudeCliPermissionHookPath';
 import { getPermissionService } from '../PermissionService';
 import { startClaudeCliProxyObservation, fireClaudeCliTurnCompletion } from './claudeCliObservationSingleton';
@@ -132,7 +133,16 @@ function prepareAttachmentsAllowDir(workspacePath: string): string[] | undefined
     for (const attachmentsRoot of attachmentDirectories) {
       mkdirSync(attachmentsRoot, { recursive: true });
     }
-    return attachmentDirectories;
+    const workspaceDirs = getAdditionalDirectoriesForWorkspace(workspacePath, {
+      includeSiblingWorktrees: false,
+    }).filter((dir) => {
+      try {
+        return existsSync(dir);
+      } catch {
+        return false;
+      }
+    });
+    return [...new Set([...attachmentDirectories, ...workspaceDirs])];
   } catch (err) {
     console.warn('[ClaudeCliLauncher] failed to prepare chat-attachments --add-dir:', err);
     return undefined;

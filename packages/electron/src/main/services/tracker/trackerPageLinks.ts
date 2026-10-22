@@ -14,6 +14,10 @@ import {
   type RelationshipIndexDb,
   type RelationshipIndexRow,
 } from './trackerRelationshipIndexStore';
+import {
+  canAccessProjectSessions,
+  hasCrossProjectAccessConfigured,
+} from '../sessionAccessPolicy';
 
 function rowsOf(result: unknown): any[] {
   const r = result as { rows?: unknown[] } | undefined;
@@ -44,12 +48,22 @@ export async function getTrackerItemLinks(
 ): Promise<TrackerPageLink[]> {
   const db = dbOverride ?? (getDatabase() as RelationshipIndexDb | null);
   if (!db) return [];
-  const self = rowsOf(await db.query(
-    `SELECT id FROM tracker_items WHERE id = $1 AND workspace = $2 AND deleted_at IS NULL`,
+  let self = rowsOf(await db.query(
+    `SELECT id, workspace FROM tracker_items WHERE id = $1 AND workspace = $2 AND deleted_at IS NULL`,
     [itemId, workspacePath],
   ))[0];
+  let workspace = workspacePath;
+  if (!self && hasCrossProjectAccessConfigured(workspacePath)) {
+    const crossSelf = rowsOf(await db.query(
+      `SELECT id, workspace FROM tracker_items WHERE id = $1 AND deleted_at IS NULL`,
+      [itemId],
+    )).find((r) => r?.workspace && canAccessProjectSessions(workspacePath, r.workspace));
+    if (crossSelf) {
+      self = crossSelf;
+      workspace = crossSelf.workspace;
+    }
+  }
   if (!self) return [];
-  const workspace = workspacePath;
   await ensureWorkspaceRelationshipIndex(workspace, fieldDefsFor, db);
 
   const edges: Array<{ direction: 'out' | 'in'; otherItemId: string; row: RelationshipIndexRow }> = [
@@ -71,6 +85,22 @@ export async function getTrackerItemLinks(
     [workspace, ...otherIds],
   ))) {
     others.set(row.id, row);
+  }
+
+  if (others.size < otherIds.length && hasCrossProjectAccessConfigured(workspace)) {
+    const missingIds = otherIds.filter((id) => !others.has(id));
+    if (missingIds.length > 0) {
+      const crossPlaceholders = missingIds.map((_, index) => `$${index + 1}`).join(', ');
+      for (const row of rowsOf(await db.query(
+        `SELECT id, workspace, type, issue_key, data FROM tracker_items
+         WHERE deleted_at IS NULL AND id IN (${crossPlaceholders})`,
+        missingIds,
+      ))) {
+        if (row?.workspace && canAccessProjectSessions(workspace, row.workspace)) {
+          others.set(row.id, row);
+        }
+      }
+    }
   }
 
   const links: TrackerPageLink[] = [];

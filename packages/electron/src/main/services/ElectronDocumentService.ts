@@ -3866,7 +3866,7 @@ export function setupDocumentServiceHandlers(resolver: DocumentServiceResolver) 
       //   requestedSharing: payload.sharing,
       //   updateKeys: Object.keys(payload.updates),
       // });
-      const svc = requireDocumentService(event);
+      const callerSvc = requireDocumentService(event);
 
       // Capture the pre-update relationship values so inverse propagation (below)
       // can diff added/dropped targets. Best-effort by canonical id; if the row
@@ -3883,57 +3883,73 @@ export function setupDocumentServiceHandlers(resolver: DocumentServiceResolver) 
         }
       } catch { /* skip inverse propagation if old data is unavailable */ }
 
-      const updates = { ...payload.updates };
-      if (oldType) {
-        const relWrite = applyRelationshipFieldWrites(
-          updates,
-          globalRegistry.get(oldType)?.fields ?? [],
-          payload.itemId,
-        );
-        if (!relWrite.ok) {
-          throw new Error(`Invalid relationship field "${relWrite.field}": ${relWrite.errors.join('; ')}`);
+      const callerWorkspace = (callerSvc as any).workspacePath as string | undefined;
+      let svc = callerSvc;
+      let tempSvc: ElectronDocumentService | undefined;
+      if (oldWorkspace && callerWorkspace && oldWorkspace !== callerWorkspace) {
+        const { canAccessProjectSessions } = await import('./sessionAccessPolicy');
+        if (canAccessProjectSessions(callerWorkspace, oldWorkspace)) {
+          const { documentServices } = await import('../window/WindowManager');
+          const existingSvc = documentServices.get(oldWorkspace);
+          if (existingSvc) {
+            svc = existingSvc;
+          } else {
+            tempSvc = new ElectronDocumentService(oldWorkspace);
+            svc = tempSvc;
+          }
         }
-        if (oldWorkspace) await pinCitedRevisions(database, oldWorkspace, payload.itemId, updates, globalRegistry.get(oldType)?.fields ?? []);
       }
 
-      // A shared item its room would refuse is refused here, before the save.
-      const isShared = (candidate: TrackerItem) =>
-        shouldSyncTrackerItem(getEffectiveTrackerSharingPolicy(candidate.workspace, candidate.type, payload), candidate);
-      const item = await svc.updateTrackerItem(payload.itemId, updates, {
-        beforeWrite: candidate => { if (isShared(candidate)) assertTrackerItemFitsRoom(candidate); },
-      });
-      const sharingPolicy = getEffectiveTrackerSharingPolicy(item.workspace, item.type, payload);
-
-      if (shouldSyncTrackerItem(sharingPolicy, item)) {
-        await pushSharedTrackerItem(item, itemId => svc.updateTrackerItemSyncStatus(itemId, 'pending'));
-      } else {
-        // console.log('[DocumentService] update-tracker-item no sync: sharing =', sharingPolicy.sharing);
-      }
-
-      // Phase 3: materialize inverse relationship fields on target items via the
-      // shared, customFields-aware helper (same path the MCP tracker_update handler
-      // uses, so the two can't drift — NIM-1305 Defect A).
       try {
-        await svc.propagateInverseForUpdate(
-          { id: item.id, type: item.type, issueKey: item.issueKey, title: item.title },
-          updates,
-          oldData,
-          payload.sharing,
-          payload.draftByDefault,
-        );
-      } catch (invErr) {
-        console.error('[DocumentService] inverse relationship propagation failed:', invErr);
+        const updates = { ...payload.updates };
+        if (oldType) {
+          const relWrite = applyRelationshipFieldWrites(
+            updates,
+            globalRegistry.get(oldType)?.fields ?? [],
+            payload.itemId,
+          );
+          if (!relWrite.ok) {
+            throw new Error(`Invalid relationship field "${relWrite.field}": ${relWrite.errors.join('; ')}`);
+          }
+          if (oldWorkspace) await pinCitedRevisions(database, oldWorkspace, payload.itemId, updates, globalRegistry.get(oldType)?.fields ?? []);
+        }
+
+        // A shared item its room would refuse is refused here, before the save.
+        const isShared = (candidate: TrackerItem) =>
+          shouldSyncTrackerItem(getEffectiveTrackerSharingPolicy(candidate.workspace, candidate.type, payload), candidate);
+        const item = await svc.updateTrackerItem(payload.itemId, updates, {
+          beforeWrite: candidate => { if (isShared(candidate)) assertTrackerItemFitsRoom(candidate); },
+        });
+        const sharingPolicy = getEffectiveTrackerSharingPolicy(item.workspace, item.type, payload);
+
+        if (shouldSyncTrackerItem(sharingPolicy, item)) {
+          await pushSharedTrackerItem(item, itemId => svc.updateTrackerItemSyncStatus(itemId, 'pending'));
+        }
+
+        try {
+          await svc.propagateInverseForUpdate(
+            { id: item.id, type: item.type, issueKey: item.issueKey, title: item.title },
+            updates,
+            oldData,
+            payload.sharing,
+            payload.draftByDefault,
+          );
+        } catch (invErr) {
+          console.error('[DocumentService] inverse relationship propagation failed:', invErr);
+        }
+
+        trackTrackerMutation({
+          itemId: item.id,
+          action: trackerMutationAction(updates),
+          collaborationScope: trackerCollaborationScope(sharingPolicy, item),
+          trackerType: item.type,
+          view: 'service',
+        });
+
+        return { success: true, item };
+      } finally {
+        tempSvc?.destroy();
       }
-
-      trackTrackerMutation({
-        itemId: item.id,
-        action: trackerMutationAction(updates),
-        collaborationScope: trackerCollaborationScope(sharingPolicy, item),
-        trackerType: item.type,
-        view: 'service',
-      });
-
-      return { success: true, item };
     } catch (error) {
       console.error('[DocumentService] update-tracker-item failed:', error);
       return { success: false, error: error instanceof Error ? error.message : String(error) };

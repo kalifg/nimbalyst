@@ -17,9 +17,11 @@
  *   lazy and cached because it touches the filesystem.
  */
 
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync, realpathSync } from 'fs';
 import { isAbsolute, join, resolve as resolvePath } from 'path';
+import * as storeModule from '../utils/store';
 import { getAttachedFolders, getWorkspaceRoots } from '../utils/store';
+import { readProjectAdditionalDirectoriesSync, resolveProjectPath } from '../utils/workspaceDetection';
 import { findGitRootForFile } from './GitStatusService';
 import { isPathInWorkspace } from '../../shared/pathUtils';
 import { logger } from '../utils/logger';
@@ -129,29 +131,153 @@ export function listRepoScanPaths(workspacePath: string): string[] {
 }
 
 /**
+ * Extra roots (beyond the primary checkout itself) where this workspace allows
+ * git commits: attached folders, enclosing Workspace Root Groups with
+ * `allowGitCommits`, global default directories with `allowGitCommits`, and
+ * project additional directories that have not disabled git commits.
+ */
+export function getExtraCommitRootsForWorkspace(workspacePath: string): string[] {
+  if (!workspacePath) return [];
+  const seen = new Set<string>();
+  const roots: string[] = [];
+  const addRoot = (candidate: string | undefined | null) => {
+    if (!candidate || typeof candidate !== 'string') return;
+    const trimmed = candidate.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    roots.push(trimmed);
+  };
+
+  try {
+    if (typeof getAttachedFolders === 'function') {
+      for (const attached of getAttachedFolders(workspacePath)) {
+        addRoot(attached);
+      }
+    }
+  } catch {
+    // Ignore partial-mock errors in isolated unit tests
+  }
+
+  const projectPath = resolveProjectPath(workspacePath);
+
+  try {
+    if (typeof storeModule.findEnclosingWorkspaceRootGroups === 'function') {
+      for (const group of storeModule.findEnclosingWorkspaceRootGroups(projectPath)) {
+        if (group.allowGitCommits !== false) {
+          addRoot(group.path);
+        }
+      }
+    }
+  } catch {
+    // Ignore store access or partial-mock errors in isolated unit tests
+  }
+
+  try {
+    if (typeof storeModule.getGlobalDefaultDirectories === 'function') {
+      for (const dir of storeModule.getGlobalDefaultDirectories()) {
+        if (dir.allowGitCommits !== false) {
+          addRoot(dir.path);
+        }
+      }
+    }
+  } catch {
+    // Ignore store access or partial-mock errors in isolated unit tests
+  }
+
+  try {
+    let disabledList: string[] = [];
+    try {
+      if (typeof storeModule.getProjectCommitDisabledDirectories === 'function') {
+        disabledList = storeModule.getProjectCommitDisabledDirectories(projectPath);
+      }
+    } catch {
+      // Ignore partial-mock errors in isolated unit tests
+    }
+    const disabled = new Set(disabledList);
+    for (const dir of readProjectAdditionalDirectoriesSync(projectPath)) {
+      if (!disabled.has(dir)) {
+        addRoot(dir);
+      }
+    }
+  } catch {
+    // Ignore in isolated unit tests
+  }
+
+  return roots;
+}
+
+/**
+ * All roots where git commits are allowed for `workspacePath`: the workspace
+ * roots (primary + attached) plus any configured Root Groups, global default
+ * commit directories, and project additional directories.
+ */
+export function getCommitAllowedRoots(workspacePath: string): string[] {
+  const roots = getWorkspaceRoots(workspacePath);
+  const extra = getExtraCommitRootsForWorkspace(workspacePath);
+  if (extra.length === 0) return roots;
+  const seen = new Set(roots);
+  return [...roots, ...extra.filter((r) => !seen.has(r) && !!seen.add(r))];
+}
+
+function tryRealpath(p: string): string | null {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `targetPath` (such as a registered sibling worktree) is inside an
+ * explicitly trusted commit root for `workspacePath` (attached folder,
+ * Workspace Root Group with `allowGitCommits`, Global Default Directory with
+ * `allowGitCommits`, or project `additionalDirectories` with commits enabled).
+ */
+export function isPathInTrustedCommitRoots(
+  workspacePath: string | null | undefined,
+  targetPath: string | null | undefined,
+  extraRoots?: string[],
+): boolean {
+  if (!targetPath) return false;
+  const roots = [
+    ...(workspacePath ? getExtraCommitRootsForWorkspace(workspacePath) : []),
+    ...(extraRoots ?? []),
+  ];
+  if (roots.length === 0) return false;
+  const realTarget = tryRealpath(targetPath);
+  return roots.some((root) => {
+    if (!root) return false;
+    if (isPathInWorkspace(targetPath, root)) return true;
+    const realRoot = tryRealpath(root);
+    if (realRoot && isPathInWorkspace(targetPath, realRoot)) return true;
+    if (realTarget && isPathInWorkspace(realTarget, root)) return true;
+    if (realTarget && realRoot && isPathInWorkspace(realTarget, realRoot)) return true;
+    return false;
+  });
+}
+
+/**
  * The roots a resolution should consider.
  *
- * `extraRoots` exists for the worktree case. Attached folders are stored under
- * the primary workspace's key, so `getWorkspaceRoots(worktreePath)` answers with
- * the worktree alone -- and every file in an attached folder then resolves to no
- * repo at all. The caller that knows both paths (it has the session record)
- * supplies the parent workspace's attached folders here.
+ * `extraRoots` exists for the worktree case. Attached folders and project
+ * permissions are stored under the primary workspace's key, so a worktree
+ * caller supplies the parent workspace's extra commit roots here.
  */
 function rootsFor(workspacePath: string, extraRoots?: string[]): string[] {
-  const roots = getWorkspaceRoots(workspacePath);
+  const roots = getCommitAllowedRoots(workspacePath);
   if (!extraRoots?.length) return roots;
   const seen = new Set(roots);
   return [...roots, ...extraRoots.filter((root) => !seen.has(root) && !!seen.add(root))];
 }
 
 /**
- * Attached folders that a commit against `commitPath` should still consider.
+ * Extra roots that a commit against `commitPath` should still consider.
  *
  * A worktree session commits against the worktree, not the workspace, and
- * attached folders are stored under the workspace's key -- so the worktree sees
- * none of them. Returns the parent workspace's attached folders in that case and
- * nothing at all for an ordinary session, where `getWorkspaceRoots` already
- * answers correctly and adding them twice would be noise.
+ * attached folders / project permissions are stored under the workspace's key.
+ * Returns the parent workspace's extra commit roots in that case and nothing at
+ * all for an ordinary session, where `getCommitAllowedRoots` already includes
+ * them.
  */
 export function resolveExtraCommitRoots(
   commitPath: string,
@@ -159,7 +285,7 @@ export function resolveExtraCommitRoots(
 ): string[] {
   if (!sessionWorkspacePath) return [];
   if (resolvePath(sessionWorkspacePath) === resolvePath(commitPath)) return [];
-  return getAttachedFolders(sessionWorkspacePath);
+  return getExtraCommitRootsForWorkspace(sessionWorkspacePath);
 }
 
 /**
@@ -246,14 +372,16 @@ export function groupFilesByRoot(
   workspacePath: string,
   filePaths: string[],
 ): Map<string, string[]> {
-  const roots = getWorkspaceRoots(workspacePath);
+  const roots = getCommitAllowedRoots(workspacePath);
   const groups = new Map<string, string[]>();
 
   for (const filePath of filePaths) {
-    // Deepest attached root wins; the primary root is the fallback, so it is
-    // excluded from the match rather than competing on length.
+    // Deepest containing root wins (including workspacePath itself when the
+    // file is inside the primary root, so an enclosing Root Group like
+    // ~/src/ChessCom does not steal files that belong to workspacePath).
+    // Relative or unmatched paths fall back to the primary root.
     const owningRoot = roots
-      .filter((root) => root !== workspacePath && isPathInWorkspace(filePath, root))
+      .filter((root) => isPathInWorkspace(filePath, root))
       .sort((a, b) => b.length - a.length)[0] ?? workspacePath;
 
     const existing = groups.get(owningRoot);

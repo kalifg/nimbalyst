@@ -23,6 +23,7 @@ import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSe
 import {
   resolveClaudeCliToolPermission,
   normalizeToolPermissionAnswer,
+  parseToolPermissionResponseRecord,
   type ToolPermissionAnswer,
 } from "../../services/ai/claudeCliToolPermission";
 import {
@@ -34,6 +35,8 @@ import { ClaudeSettingsManager } from "../../services/ClaudeSettingsManager";
 import { getPermissionService } from "../../services/PermissionService";
 import { SessionCommitService } from "../../services/SessionCommitService";
 import { resolveGitCommitProposalTarget } from "../../services/gitCommitProposalTarget";
+import * as workspaceReposModule from "../../services/workspaceRepos";
+import { isPathInWorkspace } from "../../../shared/pathUtils";
 import { isGitLockFailure, noCommitNote, readProposalOutcome } from "../../services/commitOutcomeCheck";
 import { COMMIT_TARGET_VERSION } from "../../services/ai/proposalCommitTarget";
 import { commitProposalIdentity, runCommitProposalOnce } from "../../services/ai/CommitProposalExecution";
@@ -143,7 +146,7 @@ export function getInteractiveToolSchemas(sessionId: string | undefined) {
 
 IMPORTANT: First call get_session_edited_files, cross-reference with git status, and include ALL session-edited files that have uncommitted changes — do not cherry-pick a subset.
 
-Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target attached repositories. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it, and the user always approves that commit by hand.
+Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target attached repositories. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it, and the user approves that commit by hand unless the worktree is under a trusted commit root.
 
 ONE REPOSITORY PER CALL. A commit cannot span repositories. If the files you are committing live in more than one repository (a workspace can have attached folders that are their own checkouts), call this tool once per repository — each call with only that repository's files and a commit message describing that repository's change. A call whose files span repositories is rejected.
 
@@ -448,6 +451,21 @@ async function linkCommitToTrackerItems(
   }
 }
 
+function isSiblingWorktreeCoveredByTrustedCommitRoots(
+  workspacePath: string,
+  targetWorktreePath: string,
+): boolean {
+  try {
+    if (typeof workspaceReposModule.getExtraCommitRootsForWorkspace !== "function") {
+      return false;
+    }
+    const extraRoots = workspaceReposModule.getExtraCommitRootsForWorkspace(workspacePath);
+    return extraRoots.some((root) => Boolean(root && isPathInWorkspace(targetWorktreePath, root)));
+  } catch {
+    return false;
+  }
+}
+
 export async function handleGitCommitProposal(
   args: any,
   sessionId: string | undefined,
@@ -594,8 +612,18 @@ async function runGitCommitProposal(
   } catch {
     // If we can't read settings, fall through to manual mode
   }
-  // #1756: a commit into a sibling worktree is always approved by hand.
-  if (target.worktree) isAutoCommit = false;
+  // #1756: a commit into an untrusted sibling worktree requires manual approval,
+  // unless the sibling worktree is covered by an explicitly trusted commit root
+  // (Workspace Root Group, Global Default Accessible Directory, Project Additional
+  // Directory, or Attached Folder with git commits enabled).
+  if (target.worktree) {
+    const trustedSiblingWorktree =
+      target.worktreeAutoCommitAllowed === true ||
+      isSiblingWorktreeCoveredByTrustedCommitRoots(workspacePath, target.worktree.path);
+    if (!trustedSiblingWorktree) {
+      isAutoCommit = false;
+    }
+  }
 
   // Persist the proposal to database for durability
   try {
@@ -631,6 +659,7 @@ async function runGitCommitProposal(
               // input, so this is the only place it can reach it.
               repoPath: proposalRepoPath,
               targetWorktree: target.worktree,
+              autoApproved: isAutoCommit,
             },
           }),
           hidden: false,

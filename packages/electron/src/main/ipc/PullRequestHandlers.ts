@@ -45,6 +45,31 @@ import {
   stopGithubPollScheduler,
 } from '../services/GithubServices';
 import { applyPrMergeToTrackers } from '../services/PrTrackerLifecycle';
+import {
+  canAccessProjectSessions,
+  hasCrossProjectAccessConfigured,
+} from '../services/sessionAccessPolicy';
+import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
+import {
+  linkPullRequestToSession,
+  linkPullRequestToTrackerItem,
+  notifySessionLinkedTrackerChanged,
+  parsePullRequestReference,
+  readLinkedPullRequests,
+  readLinkedTrackerItemIds,
+  rowToTrackerItem,
+  unlinkPullRequestFromSession,
+  unlinkPullRequestFromTrackerItem,
+} from '../mcp/tools/trackerToolHandlers';
+import {
+  trackerItemToRecord,
+  type TrackerRecord,
+} from '@nimbalyst/runtime/core/TrackerRecord';
+import {
+  getRecordPrReferences,
+  type PrReference,
+} from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
+import type { SessionMeta } from '@nimbalyst/runtime/ai/adapters/sessionStore';
 import type {
   PullRequestRow,
   PullRequestFileRow,
@@ -676,6 +701,456 @@ export function registerPullRequestHandlers(): void {
       logger.warn('pr:focus failed', error);
     }
   });
+
+  // ----- Cross-project Task <-> PR <-> Session context & linking -----
+
+  safeHandle(
+    'pr:get-cross-project-context',
+    async (
+      _event,
+      payload: { workspacePath: string; remote: string; prNumber: number },
+    ): Promise<
+      IPCResponse<{
+        referencingItems: TrackerRecord[];
+        linkableItems: TrackerRecord[];
+        linkedSessions: SessionMeta[];
+        linkableSessions: SessionMeta[];
+      }>
+    > => {
+      if (!payload?.workspacePath || !payload?.remote || !payload?.prNumber) {
+        return { success: false, error: 'workspacePath, remote, prNumber required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) {
+          throw new Error('Database not initialized');
+        }
+        const wantedRemote = payload.remote.trim().toLowerCase();
+        const prNumber = Number(payload.prNumber);
+        const crossEnabled = hasCrossProjectAccessConfigured(payload.workspacePath);
+
+        // 1. Query tracker items across accessible projects
+        const trackerRowsResult = crossEnabled
+          ? await db.query<any>(
+              `SELECT * FROM tracker_items WHERE COALESCE(archived, FALSE) = FALSE AND deleted_at IS NULL ORDER BY updated DESC LIMIT 1000`,
+            )
+          : await db.query<any>(
+              `SELECT * FROM tracker_items WHERE workspace = $1 AND COALESCE(archived, FALSE) = FALSE AND deleted_at IS NULL ORDER BY updated DESC LIMIT 500`,
+              [payload.workspacePath],
+            );
+
+        const referencingItems: TrackerRecord[] = [];
+        const linkableItems: TrackerRecord[] = [];
+        const referencingItemIds = new Set<string>();
+
+        for (const row of trackerRowsResult.rows ?? []) {
+          const rowWs = row.workspace as string | undefined;
+          const isSameWs = rowWs ? sameWorkspaceIdentity(rowWs, payload.workspacePath) : false;
+          const isAccessible =
+            isSameWs || (rowWs ? canAccessProjectSessions(payload.workspacePath, rowWs) : false);
+          if (!isAccessible) continue;
+
+          const item = rowToTrackerItem(row);
+          const record = trackerItemToRecord(item);
+          const refs = getRecordPrReferences(record);
+          const matchesPr = refs.some(
+            (ref: PrReference) => ref.remote === wantedRemote && ref.number === prNumber,
+          );
+          if (matchesPr) {
+            referencingItems.push(record);
+            referencingItemIds.add(record.id);
+          } else if (record.primaryType !== 'github-pr' && linkableItems.length < 200) {
+            linkableItems.push(record);
+          }
+        }
+
+        // 2. Find worktrees bound to this PR across accessible workspaces
+        const worktreeIdsForPr = new Set<string>();
+        try {
+          const wtResult = await db.query<any>(
+            `SELECT id, workspace_path, pr_remote, pr_number FROM worktrees WHERE pr_number = $1`,
+            [prNumber],
+          );
+          for (const wt of wtResult.rows ?? []) {
+            if (typeof wt.pr_remote === 'string' && wt.pr_remote.toLowerCase() === wantedRemote) {
+              const wtWs = wt.workspace_path as string | undefined;
+              if (
+                !wtWs ||
+                sameWorkspaceIdentity(wtWs, payload.workspacePath) ||
+                canAccessProjectSessions(payload.workspacePath, wtWs)
+              ) {
+                worktreeIdsForPr.add(wt.id);
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if worktrees table columns differ
+        }
+
+        // 3. Query sessions across accessible projects
+        const sessionRowsResult = crossEnabled
+          ? await db.query<any>(
+              `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
+                      parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
+               FROM ai_sessions
+               WHERE session_type IS NULL OR session_type != 'workstream'
+               ORDER BY updated_at DESC
+               LIMIT 500`,
+            )
+          : await db.query<any>(
+              `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
+                      parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
+               FROM ai_sessions
+               WHERE workspace_id = $1 AND (session_type IS NULL OR session_type != 'workstream')
+               ORDER BY updated_at DESC
+               LIMIT 300`,
+              [payload.workspacePath],
+            );
+
+        const linkedSessions: SessionMeta[] = [];
+        const linkableSessions: SessionMeta[] = [];
+
+        for (const row of sessionRowsResult.rows ?? []) {
+          const rowWs = row.workspace_id as string | undefined;
+          const isSameWs = rowWs ? sameWorkspaceIdentity(rowWs, payload.workspacePath) : false;
+          const isAccessible =
+            isSameWs || (rowWs ? canAccessProjectSessions(payload.workspacePath, rowWs) : false);
+
+          const rawMeta =
+            typeof row.metadata === 'string'
+              ? (() => {
+                  try {
+                    return JSON.parse(row.metadata);
+                  } catch {
+                    return {};
+                  }
+                })()
+              : row.metadata || {};
+          const linkedTrackerIds = readLinkedTrackerItemIds(rawMeta);
+          const linkedPrs = readLinkedPullRequests(rawMeta);
+
+          const isLinkedToPrDirectly = linkedPrs.some(
+            (pr) => pr.remote === wantedRemote && pr.number === prNumber,
+          );
+          const isLinkedViaTracker = linkedTrackerIds.some((id) => referencingItemIds.has(id));
+          const isLinkedViaWorktree = Boolean(
+            row.worktree_id && worktreeIdsForPr.has(row.worktree_id),
+          );
+          const isLinked = isLinkedToPrDirectly || isLinkedViaTracker || isLinkedViaWorktree;
+
+          if (!isLinked && !isAccessible) continue;
+
+          const mapped: SessionMeta = {
+            id: row.id,
+            title: row.title || 'Untitled Session',
+            provider: row.provider || 'claude-code',
+            model: row.model || undefined,
+            sessionType: row.session_type || 'session',
+            createdAt:
+              row.created_at instanceof Date
+                ? row.created_at.getTime()
+                : new Date(row.created_at).getTime(),
+            updatedAt:
+              row.updated_at instanceof Date
+                ? row.updated_at.getTime()
+                : new Date(row.updated_at).getTime(),
+            workspaceId: row.workspace_id,
+            worktreeId: row.worktree_id || null,
+            parentSessionId: row.parent_session_id || null,
+            childCount: 0,
+            uncommittedCount: 0,
+            messageCount: 0,
+            isArchived: Boolean(row.is_archived),
+            isPinned: Boolean(row.is_pinned),
+            phase: rawMeta.phase || undefined,
+            tags: Array.isArray(rawMeta.tags) ? rawMeta.tags : undefined,
+            linkedTrackerItemIds: linkedTrackerIds.length > 0 ? linkedTrackerIds : undefined,
+            linkedPullRequests: linkedPrs.length > 0 ? linkedPrs : undefined,
+          };
+
+          if (isLinked) {
+            linkedSessions.push(mapped);
+          } else if (!mapped.isArchived && linkableSessions.length < 150) {
+            linkableSessions.push(mapped);
+          }
+        }
+
+        return {
+          success: true,
+          data: {
+            referencingItems,
+            linkableItems,
+            linkedSessions,
+            linkableSessions,
+          },
+        };
+      } catch (error: unknown) {
+        logger.error('pr:get-cross-project-context failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'pr:link-tracker-item',
+    async (
+      _event,
+      payload: {
+        workspacePath: string;
+        itemId: string;
+        remote: string;
+        number: number;
+        url?: string;
+      },
+    ): Promise<IPCResponse<{ linked: boolean; item?: TrackerRecord }>> => {
+      if (!payload?.workspacePath || !payload?.itemId || !payload?.remote || !payload?.number) {
+        return { success: false, error: 'workspacePath, itemId, remote, number required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const prRef = parsePullRequestReference({
+          remote: payload.remote,
+          number: payload.number,
+          url: payload.url,
+        });
+        if (!prRef) {
+          return { success: false, error: 'Invalid pull request reference' };
+        }
+        const rowRes = await db.query<any>(
+          `SELECT * FROM tracker_items WHERE (id = $1 OR issue_key = $1) AND deleted_at IS NULL`,
+          [payload.itemId],
+        );
+        const row = (rowRes.rows ?? []).find(
+          (r: any) =>
+            !r.workspace ||
+            sameWorkspaceIdentity(r.workspace, payload.workspacePath) ||
+            canAccessProjectSessions(payload.workspacePath, r.workspace),
+        );
+        if (!row) {
+          return { success: false, error: `Tracker item not found: ${payload.itemId}` };
+        }
+        const linked = await linkPullRequestToTrackerItem(row.id, prRef);
+        const updatedRes = await db.query<any>(
+          `SELECT * FROM tracker_items WHERE id = $1`,
+          [row.id],
+        );
+        const updatedRow = updatedRes.rows[0] ?? row;
+        const updatedItem = rowToTrackerItem(updatedRow);
+        const updatedRecord = trackerItemToRecord(updatedItem);
+
+        // Notify owning window and any other open window
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.webContents.send('document-service:tracker-items-changed', {
+              added: [],
+              updated: [updatedItem],
+              removed: [],
+              timestamp: new Date(),
+            });
+          }
+        }
+        return { success: true, data: { linked, item: updatedRecord } };
+      } catch (error: unknown) {
+        logger.error('pr:link-tracker-item failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'pr:unlink-tracker-item',
+    async (
+      _event,
+      payload: {
+        workspacePath: string;
+        itemId: string;
+        remote: string;
+        number: number;
+      },
+    ): Promise<IPCResponse<{ unlinked: boolean }>> => {
+      if (!payload?.workspacePath || !payload?.itemId || !payload?.remote || !payload?.number) {
+        return { success: false, error: 'workspacePath, itemId, remote, number required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const rowRes = await db.query<any>(
+          `SELECT * FROM tracker_items WHERE (id = $1 OR issue_key = $1) AND deleted_at IS NULL`,
+          [payload.itemId],
+        );
+        const row = (rowRes.rows ?? []).find(
+          (r: any) =>
+            !r.workspace ||
+            sameWorkspaceIdentity(r.workspace, payload.workspacePath) ||
+            canAccessProjectSessions(payload.workspacePath, r.workspace),
+        );
+        if (!row) {
+          return { success: false, error: `Tracker item not found: ${payload.itemId}` };
+        }
+        const unlinked = await unlinkPullRequestFromTrackerItem(row.id, {
+          remote: payload.remote,
+          number: payload.number,
+        });
+        const updatedRes = await db.query<any>(
+          `SELECT * FROM tracker_items WHERE id = $1`,
+          [row.id],
+        );
+        if (updatedRes.rows[0]) {
+          const updatedItem = rowToTrackerItem(updatedRes.rows[0]);
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed()) {
+              win.webContents.send('document-service:tracker-items-changed', {
+                added: [],
+                updated: [updatedItem],
+                removed: [],
+                timestamp: new Date(),
+              });
+            }
+          }
+        }
+        return { success: true, data: { unlinked } };
+      } catch (error: unknown) {
+        logger.error('pr:unlink-tracker-item failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'pr:link-session',
+    async (
+      _event,
+      payload: {
+        workspacePath: string;
+        sessionId: string;
+        remote: string;
+        number: number;
+        url?: string;
+      },
+    ): Promise<IPCResponse<{ linked: boolean }>> => {
+      if (!payload?.workspacePath || !payload?.sessionId || !payload?.remote || !payload?.number) {
+        return { success: false, error: 'workspacePath, sessionId, remote, number required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const prRef = parsePullRequestReference({
+          remote: payload.remote,
+          number: payload.number,
+          url: payload.url,
+        });
+        if (!prRef) {
+          return { success: false, error: 'Invalid pull request reference' };
+        }
+        const sessionRes = await db.query<any>(
+          `SELECT workspace_id FROM ai_sessions WHERE id = $1`,
+          [payload.sessionId],
+        );
+        if (sessionRes.rows.length === 0) {
+          return { success: false, error: `Session not found: ${payload.sessionId}` };
+        }
+        const sessionWs = sessionRes.rows[0]?.workspace_id as string | undefined;
+        if (
+          sessionWs &&
+          !sameWorkspaceIdentity(sessionWs, payload.workspacePath) &&
+          !canAccessProjectSessions(payload.workspacePath, sessionWs)
+        ) {
+          return {
+            success: false,
+            error: `Cross-project session access is not enabled between "${payload.workspacePath}" and "${sessionWs}".`,
+          };
+        }
+        const linked = await linkPullRequestToSession(payload.sessionId, prRef);
+        const afterRes = await db.query<any>(
+          `SELECT metadata FROM ai_sessions WHERE id = $1`,
+          [payload.sessionId],
+        );
+        const linkedIds = readLinkedTrackerItemIds(afterRes.rows[0]?.metadata);
+        const linkedPrs = readLinkedPullRequests(afterRes.rows[0]?.metadata);
+        await notifySessionLinkedTrackerChanged(payload.sessionId, linkedIds, linkedPrs);
+        return { success: true, data: { linked } };
+      } catch (error: unknown) {
+        logger.error('pr:link-session failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'pr:unlink-session',
+    async (
+      _event,
+      payload: {
+        workspacePath: string;
+        sessionId: string;
+        remote: string;
+        number: number;
+      },
+    ): Promise<IPCResponse<{ unlinked: boolean }>> => {
+      if (!payload?.workspacePath || !payload?.sessionId || !payload?.remote || !payload?.number) {
+        return { success: false, error: 'workspacePath, sessionId, remote, number required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const unlinked = await unlinkPullRequestFromSession(payload.sessionId, {
+          remote: payload.remote,
+          number: payload.number,
+        });
+        const afterRes = await db.query<any>(
+          `SELECT metadata FROM ai_sessions WHERE id = $1`,
+          [payload.sessionId],
+        );
+        if (afterRes.rows.length > 0) {
+          const linkedIds = readLinkedTrackerItemIds(afterRes.rows[0]?.metadata);
+          const linkedPrs = readLinkedPullRequests(afterRes.rows[0]?.metadata);
+          await notifySessionLinkedTrackerChanged(payload.sessionId, linkedIds, linkedPrs);
+        }
+        return { success: true, data: { unlinked } };
+      } catch (error: unknown) {
+        logger.error('pr:unlink-session failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'pr:resolve-workspace-for-remote',
+    async (
+      _event,
+      payload: { workspacePath: string; remote: string },
+    ): Promise<IPCResponse<{ workspacePath: string | null }>> => {
+      if (!payload?.workspacePath || !payload?.remote) {
+        return { success: false, error: 'workspacePath and remote required' };
+      }
+      try {
+        const wantedRemote = payload.remote.trim().toLowerCase();
+        const db = getDatabase();
+        if (db) {
+          const cached = await db.query<any>(
+            `SELECT DISTINCT workspace_id FROM github_pull_requests WHERE LOWER(remote) = $1 LIMIT 10`,
+            [wantedRemote],
+          );
+          for (const row of cached.rows ?? []) {
+            const candidateWs = row.workspace_id as string | undefined;
+            if (
+              candidateWs &&
+              fs.existsSync(candidateWs) &&
+              (sameWorkspaceIdentity(candidateWs, payload.workspacePath) ||
+                canAccessProjectSessions(payload.workspacePath, candidateWs))
+            ) {
+              return { success: true, data: { workspacePath: candidateWs } };
+            }
+          }
+        }
+        return { success: true, data: { workspacePath: null } };
+      } catch (error: unknown) {
+        logger.error('pr:resolve-workspace-for-remote failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
 }
 
 /**

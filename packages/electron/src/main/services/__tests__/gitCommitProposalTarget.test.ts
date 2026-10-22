@@ -6,13 +6,22 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR } from '../testSupport/gitTestSandbox';
 
-const state = vi.hoisted(() => ({ session: null as any, worktree: null as any, attached: [] as string[] }));
+const state = vi.hoisted(() => ({
+  session: null as any,
+  worktree: null as any,
+  attached: [] as string[],
+  rootGroups: [] as Array<{ path: string; allowGitCommits: boolean }>,
+  globalDirs: [] as Array<{ path: string; allowGitCommits: boolean }>,
+}));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => state.session } }));
 vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: () => ({ get: async () => state.worktree }) }));
 vi.mock('../../utils/store', () => ({
   getWorkspaceRoots: (root: string) => [root, ...(root === state.session?.workspacePath ? state.attached : [])],
   getAttachedFolders: () => state.attached,
+  findEnclosingWorkspaceRootGroups: () => state.rootGroups,
+  getGlobalDefaultDirectories: () => state.globalDirs,
+  getProjectCommitDisabledDirectories: () => [],
 }));
 
 import { resolveGitCommitProposalTarget, revalidateProposalWorktree } from '../gitCommitProposalTarget';
@@ -32,6 +41,8 @@ beforeEach(() => {
   state.session = { workspacePath: parent, worktreeId: 'task', worktreePath: worktree };
   state.worktree = { path: worktree };
   state.attached = [];
+  state.rootGroups = [];
+  state.globalDirs = [];
 });
 afterEach(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -86,6 +97,31 @@ it('accepts a registered sibling worktree as an explicit target and commits only
   expect(result.success).toBe(true);
   expect(git(sibling, ['show', 'feature:shared.txt'])).toBe('sibling edit');
   expect(git(main, ['rev-parse', 'HEAD'])).toBe(before);
+});
+
+it('marks a registered sibling worktree as auto-commit allowed when covered by a trusted commit root', async () => {
+  const { main, sibling } = realRepos();
+  state.rootGroups = [{ path: scratch, allowGitCommits: true }];
+
+  // With explicit workingDirectory
+  const explicitTarget = await resolveGitCommitProposalTarget('session', main, ['shared.txt'], sibling);
+  expect(explicitTarget).toEqual({
+    workspacePath: sibling,
+    repoPath: sibling,
+    files: [join(sibling, 'shared.txt')],
+    worktree: { path: sibling, branch: 'feature' },
+    worktreeAutoCommitAllowed: true,
+  });
+
+  // Without workingDirectory (absolute path inside trusted root group)
+  const implicitTarget = await resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')]);
+  expect(implicitTarget).toEqual({
+    workspacePath: sibling,
+    repoPath: sibling,
+    files: [join(sibling, 'shared.txt')],
+    worktree: { path: sibling, branch: 'feature' },
+    worktreeAutoCommitAllowed: true,
+  });
 });
 
 // Review repro: move the worktree without git, then `git init` an unrelated repo at the old path.
