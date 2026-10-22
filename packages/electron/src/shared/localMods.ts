@@ -31,6 +31,31 @@ export type ModPhase =
   | "stale"
   | "canceled"
   | "current";
+export interface ModFailure {
+  stage: string;
+  error: string;
+  mod?: LocalMod;
+  conflicts: string[];
+  command?: string[];
+}
+export interface ModLogTail {
+  requestId: string;
+  text: string;
+  truncated: boolean;
+  version: string;
+}
+export interface ModRepairDraft {
+  requestId: string;
+  title: string;
+  prompt: string;
+  workspacePath: string;
+  sessionId?: string;
+}
+export interface ModRepairInput {
+  requestId: string;
+  title: string;
+  prompt: string;
+}
 export interface ModQueueState {
   supported: boolean;
   queue?: ModQueue;
@@ -44,6 +69,9 @@ export interface ModQueueState {
   artifact?: string;
   legacyStaged?: boolean;
   recoveryAvailable?: boolean;
+  requestId?: string;
+  failure?: ModFailure;
+  repairSessionId?: string;
 }
 export type ModCommand =
   | { action: "refresh" }

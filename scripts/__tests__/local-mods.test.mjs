@@ -224,6 +224,8 @@ test("the real build worker stops on failed validation without packaging or chan
   const status = JSON.parse(await readFile(join(root, "status.json"), "utf8"));
   assert.equal(status.phase, "failed");
   assert.match(status.error, /pnpm failed/);
+  assert.equal(status.failure.stage, "typecheck");
+  assert.equal(status.failure.mod, undefined);
   assert.doesNotMatch(await readFile(record, "utf8"), /build:mac:local/);
   assert.equal(
     await readFile(join(paths.app, "Contents/Resources/app.asar"), "utf8"),
@@ -235,6 +237,69 @@ test("the real build worker stops on failed validation without packaging or chan
   await assert.rejects(
     readFile(join(paths.root, "state/nimbalyst-update/lock/mod-queue-owner")),
     { code: "ENOENT" }
+  );
+});
+
+test("merge failure records the exact mod and conflict files before aborting the disposable merge", async (t) => {
+  const { run, writeJson } = await import("../local-mods/core.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const paths = await fixture(t),
+    repo = join(paths.root, "repo");
+  await mkdir(repo);
+  const git = (...args) => run("git", ["-C", repo, ...args]);
+  await git("init", "-b", "main");
+  await git("config", "user.name", "Test");
+  await git("config", "user.email", "test@example.com");
+  await git("config", "rerere.enabled", "false");
+  await writeFile(join(repo, "conflict.txt"), "base\n");
+  await git("add", ".");
+  await git("commit", "-m", "base");
+  await git("checkout", "-b", "MD/conflicting");
+  await writeFile(join(repo, "conflict.txt"), "patch\n");
+  await git("commit", "-am", "patch");
+  const sha = await git("rev-parse", "HEAD");
+  await git("checkout", "main");
+  await writeFile(join(repo, "conflict.txt"), "main\n");
+  await git("commit", "-am", "main");
+  const base = await git("rev-parse", "HEAD");
+  const root = join(
+    paths.root,
+    "state/nimbalyst-update/mod-queue/conflict-req"
+  );
+  const request = {
+    id: "conflict-req",
+    repo,
+    worktree: join(paths.root, "build-worktree"),
+    appsDirectory: paths.root,
+    selection: { base, patches: [{ branch: "MD/conflicting", sha }] },
+  };
+  await writeJson(join(root, "request.json"), request);
+  await assert.rejects(
+    run(process.execPath, [
+      fileURLToPath(new URL("../local-mods/worker.mjs", import.meta.url)),
+      "build",
+      join(root, "request.json"),
+    ]),
+    /failed/
+  );
+  const status = JSON.parse(await readFile(join(root, "status.json"), "utf8"));
+  assert.equal(status.failure.stage, "compose");
+  assert.deepEqual(status.failure.mod, request.selection.patches[0]);
+  assert.deepEqual(status.failure.conflicts, ["conflict.txt"]);
+  assert.deepEqual(status.failure.command, [
+    "git",
+    "merge",
+    "--no-ff",
+    "--no-edit",
+    sha,
+  ]);
+  assert.match(
+    await readFile(join(root, "update.log"), "utf8"),
+    /MD\/conflicting/
+  );
+  assert.equal(
+    await git("-C", request.worktree, "diff", "--name-only", "--diff-filter=U"),
+    ""
   );
 });
 
@@ -295,7 +360,10 @@ test("the build worker commits merges whose conflicts were auto-staged by git re
   const patchSha = await git("rev-parse", "HEAD");
 
   await git("checkout", "main");
-  await writeFile(join(repo, "CHANGELOG.md"), "## [Unreleased]\n- main update\n");
+  await writeFile(
+    join(repo, "CHANGELOG.md"),
+    "## [Unreleased]\n- main update\n"
+  );
   await git("add", "CHANGELOG.md");
   await git("commit", "-m", "main update");
   const base = await git("rev-parse", "HEAD");

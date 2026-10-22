@@ -115,6 +115,7 @@
 }
 .local-mods-body {
   display: grid;
+  grid-auto-rows: max-content;
   grid-template-columns: minmax(0, 1fr) 290px;
   gap: 18px 22px;
   padding: 18px 26px;
@@ -332,6 +333,170 @@
   overflow-wrap: anywhere;
   color: var(--nim-error);
   user-select: text;
+}
+.local-mods-log,
+.local-mods-repair {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border: 1px solid var(--nim-border);
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 12px;
+}
+.local-mods-log summary {
+  cursor: pointer;
+  padding: 12px 14px;
+  font-weight: 600;
+  background: var(--nim-bg-secondary);
+}
+.local-mods-log summary span {
+  float: right;
+  color: var(--nim-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.local-mods-log-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--nim-text-muted);
+  font-size: 11px;
+  border-top: 1px solid var(--nim-border);
+}
+.local-mods-log-toolbar > div {
+  display: flex;
+  gap: 8px;
+}
+.local-mods-log-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.local-mods-log-output {
+  margin: 0;
+  padding: 12px 14px;
+  height: 140px;
+  overflow: auto;
+  background: var(--nim-bg-secondary);
+  color: var(--nim-text);
+  font: 11px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: text;
+  white-space: pre;
+}
+.local-mods-log button,
+.local-mods-repair button {
+  border: 1px solid var(--nim-border);
+  border-radius: 6px;
+  background: var(--nim-bg);
+  color: var(--nim-text);
+  padding: 6px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+.local-mods-log button:disabled,
+.local-mods-repair button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.local-mods-repair {
+  padding: 14px;
+  border-color: var(--nim-error);
+}
+.local-mods-repair h3 {
+  margin: 0 0 7px;
+  font-size: 14px;
+}
+.local-mods-repair p {
+  color: var(--nim-text-muted);
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.local-mods-repair dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 10px 0;
+  font-size: 11px;
+}
+.local-mods-repair dl > div {
+  min-width: 0;
+}
+.local-mods-repair dt {
+  color: var(--nim-text-muted);
+}
+.local-mods-repair dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.local-mods-repair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.local-mods-repair-help {
+  font-size: 11px;
+}
+.local-mods-repair button.nim-btn-primary {
+  background: var(--nim-primary);
+  color: var(--nim-on-primary, #111827);
+  border-color: var(--nim-primary);
+}
+.local-mods-repair-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: var(--nim-overlay-bg, #0009);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+.local-mods-repair-sheet {
+  width: 660px;
+  max-width: 100%;
+  max-height: 85vh;
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--nim-border);
+  border-radius: 10px;
+  background: var(--nim-bg);
+  color: var(--nim-text);
+  box-shadow: var(--nim-shadow-lg);
+}
+.local-mods-repair-sheet h2 {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+.local-mods-repair-sheet label {
+  display: block;
+  color: var(--nim-text-muted);
+  margin-top: 14px;
+}
+.local-mods-repair-sheet input,
+.local-mods-repair-sheet textarea,
+.local-mods-repair-sheet label > code {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  margin-top: 5px;
+  border: 1px solid var(--nim-border);
+  border-radius: 6px;
+  color: var(--nim-text);
+  background: var(--nim-bg-secondary);
+  overflow-wrap: anywhere;
+}
+.local-mods-repair-sheet textarea {
+  min-height: 240px;
+  resize: vertical;
+  font: 11px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.local-mods-repair-sheet .local-mods-repair-actions {
+  justify-content: flex-end;
 }
 .local-mods-notice {
   font-size: 11px;

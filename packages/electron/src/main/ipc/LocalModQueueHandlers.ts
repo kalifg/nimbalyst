@@ -11,11 +11,22 @@ import { dirtyEditorRegistry } from "../services/DirtyEditorRegistry";
 import { getTerminalSessionManager } from "../services/TerminalSessionManager";
 import { getQueuedPromptsStore } from "../services/RepositoryManager";
 import { getSessionsWithPendingPrompt } from "../services/ai/pendingPromptPersistence";
-import { localModWorkInFlight } from "../services/localModHandoff";
+import {
+  localModWorkInFlight,
+  withLocalModWork,
+} from "../services/localModHandoff";
+import {
+  localModRepairSessions,
+  takePendingModRepair,
+} from "../services/localModRepairSessions";
 import { safeHandle } from "../utils/ipcRegistry";
 import { windowStates, getWindowIdForWindow } from "../window/windowState";
 import { run } from "../../../../../scripts/local-mods/core.mjs";
-import type { ModCommand, ModSelection } from "../../shared/localMods";
+import type {
+  ModCommand,
+  ModSelection,
+  ModRepairInput,
+} from "../../shared/localMods";
 
 let service: LocalModQueueService | undefined;
 const stateDirectory = () =>
@@ -88,6 +99,7 @@ export async function registerLocalModQueueHandlers(): Promise<void> {
       app.getPath("exe") ===
         join(home, "Applications/Nimbalyst.app/Contents/MacOS/Nimbalyst"),
     readInstalled,
+    repairSessions: localModRepairSessions,
     activity,
     freeze: () => {
       const windows = BrowserWindow.getAllWindows().filter(
@@ -109,6 +121,25 @@ export async function registerLocalModQueueHandlers(): Promise<void> {
     )
       await service!.refresh();
     return service!.state;
+  });
+  safeHandle("local-mods:log-tail", (_event, requestId: string) =>
+    service!.readLog(requestId)
+  );
+  safeHandle("local-mods:repair-draft", (_event, requestId: string) =>
+    service!.prepareRepair(requestId)
+  );
+  safeHandle(
+    "local-mods:repair-launch",
+    withLocalModWork(async (_event, input: ModRepairInput) =>
+      service!.launchRepair(input)
+    )
+  );
+  safeHandle("local-mods:repair-pending", (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    const id = window && getWindowIdForWindow(window);
+    const workspace =
+      id != null ? windowStates.get(id)?.workspacePath : undefined;
+    return workspace ? takePendingModRepair(workspace) : null;
   });
   safeHandle("local-mods:command", async (_event, command: ModCommand) => {
     if (command?.action === "recovery") {

@@ -1,6 +1,7 @@
 import React from "react";
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -8,11 +9,112 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalModQueueDialog } from "../LocalModQueueDialog";
+import { LocalModBuildLog } from "../LocalModBuildLog";
+import { LocalModRepairPanel } from "../LocalModRepairPanel";
 import type { ModQueueState } from "../../../../shared/localMods";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("pauses the visible log while polling continues, renders output as text, and stops polling on close", async () => {
+  vi.useFakeTimers();
+  let version = "1",
+    text = "<img src=x onerror=alert(1)>";
+  const read = vi.fn(async () => ({
+    requestId: "request",
+    text,
+    version,
+    truncated: false,
+  }));
+  Object.defineProperty(window, "electronAPI", {
+    configurable: true,
+    value: { localModsLog: read },
+  });
+  const full = vi.fn();
+  const view = render(
+    <LocalModBuildLog requestId="request" phase="failed" onFullLog={full} />
+  );
+  await act(async () => {});
+  const output = screen.getByLabelText("Read-only build output");
+  expect(output.textContent).toBe(text);
+  expect(output.querySelector("img")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Pause view" }));
+  version = "2";
+  text = "New conflict details";
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1500);
+  });
+  expect(output.textContent).not.toContain(text);
+  expect(read).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+  expect(output.textContent).toBe(text);
+  fireEvent.click(screen.getByRole("button", { name: "Open full log" }));
+  expect(full).toHaveBeenCalledTimes(1);
+  view.unmount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("copies context without creating a session, then launches the edited draft and reopens its linked session", async () => {
+  const { state } = bridge("failed");
+  state.requestId = "failed-request";
+  state.error = "git failed";
+  const draft = {
+    requestId: state.requestId,
+    title: "Repair mod",
+    prompt: "Exact revisions and log path",
+    workspacePath: "/source/mod-worktree",
+  };
+  const prepare = vi.fn(async () => draft);
+  const launch = vi.fn(async () => ({
+    sessionId: "repair-session",
+    workspacePath: draft.workspacePath,
+  }));
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  Object.assign(window.electronAPI, {
+    localModsRepairDraft: prepare,
+    localModsLaunchRepair: launch,
+  });
+  render(<LocalModRepairPanel state={state} />);
+  fireEvent.click(screen.getByRole("button", { name: "Copy repair context" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(draft.prompt));
+  expect(launch).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Launch session to fix" })
+  );
+  await screen.findByRole("dialog", { name: "Prepare repair session" });
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Starting prompt · editable" }),
+    { target: { value: "Edited repair request" } }
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Launch repair session" })
+  );
+  await waitFor(() =>
+    expect(launch).toHaveBeenCalledWith({
+      requestId: draft.requestId,
+      title: draft.title,
+      prompt: "Edited repair request",
+    })
+  );
+  const reopen = await screen.findByRole("button", {
+    name: "Open repair session",
+  });
+  fireEvent.click(reopen);
+  await waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+  expect(
+    screen.queryByRole("dialog", { name: "Prepare repair session" })
+  ).toBeNull();
+  expect(window.electronAPI.localModsCommand).not.toHaveBeenCalled();
 });
 function bridge(phase: ModQueueState["phase"] = "review") {
   const old = {
