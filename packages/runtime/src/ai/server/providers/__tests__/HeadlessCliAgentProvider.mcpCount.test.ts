@@ -226,6 +226,31 @@ it('reports the latest prompt as context fill and the window the model name stat
   });
 });
 
+it('keeps the Cursor reply as the text after the last tool', async () => {
+  BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+  CursorAgentProvider.setCursorPathLoader(() => process.execPath);
+  CursorAgentProvider.setMCPConfigLoader(async () => ({}));
+  const protocol = new CursorAgentProtocol({
+    createChat: async () => 'cursor-session',
+    runNdjson: async function* () {
+      yield { kind: 'record', value: { type: 'assistant', message: { content: [{ type: 'text', text: '> Auto routed to Grok 4.7\n\nI\'ll inspect the diff.' }] } } };
+      yield { kind: 'record', value: { type: 'tool_call', subtype: 'started', call_id: 'call-1', tool_call: { shellToolCall: { args: { command: 'git status' } } } } };
+      yield { kind: 'record', value: { type: 'assistant', message: { content: [{ type: 'text', text: 'Committed the remaining work.' }] } } };
+      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'ignored' } };
+    },
+  });
+  const provider = new CursorAgentProvider({ protocol });
+  await provider.initialize({ model: 'cursor-agent:auto' });
+  const chunks = [];
+  for await (const chunk of provider.sendMessage('hello', undefined, undefined, undefined, process.cwd())) {
+    chunks.push(chunk);
+  }
+
+  expect(chunks.filter((chunk) => chunk.type === 'text')).toEqual([
+    { type: 'text', content: '> Auto routed to Grok 4.7\n\nCommitted the remaining work.' },
+  ]);
+});
+
 it('puts a new Cursor session in planning when the model has not set a phase', async () => {
   BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
   CursorAgentProvider.setCursorPathLoader(() => process.execPath);
