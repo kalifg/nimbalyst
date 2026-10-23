@@ -313,6 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent session in a worktree can read and edit folders attached to either the worktree or its project
 - Expanded deep folders stay visible and current when files change elsewhere, even when refreshes finish out of order
 - In a Multi-Project window, an automation's session is created in the project that owns the automation, not whichever project is active when it runs
+- A window closed in fullscreen now reopens in fullscreen, and fullscreen or maximized windows return to their real size when you leave that mode after a restart
 
 ### Removed
 <!-- Removed features go here -->
