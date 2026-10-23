@@ -13,9 +13,12 @@ const taskWorktree = path.join(worktreesRoot, 'task');
 
 describe('worktreeInference', () => {
   describe('inferWorktreePathFromFilePath', () => {
-    it('adopts a file under the session worktree namespace', () => {
+    it('adopts a file under the session worktree namespace (_worktrees and -worktrees)', () => {
       const file = path.join(taskWorktree, 'src', 'index.ts');
       expect(inferWorktreePathFromFilePath(workspace, file)).toBe(taskWorktree);
+
+      const hyphenWorktree = path.join(`${workspace}-worktrees`, 'mod-queue-dialog');
+      expect(inferWorktreePathFromFilePath(workspace, path.join(hyphenWorktree, 'src', 'a.ts'))).toBe(hyphenWorktree);
     });
 
     it('ignores files inside the parent workspace itself', () => {
@@ -44,9 +47,12 @@ describe('worktreeInference', () => {
   });
 
   describe('inferWorktreePathFromCommand', () => {
-    it('adopts a worktree referenced by a shell command', () => {
+    it('adopts a worktree referenced by a shell command (_worktrees and -worktrees)', () => {
       const command = `cd ${taskWorktree} && npm test`;
       expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
+
+      const hyphenWorktree = path.join(`${workspace}-worktrees`, 'mod-queue-dialog');
+      expect(inferWorktreePathFromCommand(`git worktree add ${hyphenWorktree} -b mod-queue-dialog`, workspace)).toBe(hyphenWorktree);
     });
 
     it('rejects .. traversal embedded in a command path', () => {

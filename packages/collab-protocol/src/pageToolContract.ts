@@ -632,7 +632,7 @@ export const PAGE_TOOL_CONTRACT: readonly PageToolContract[] = [
         full: { type: 'boolean', description: 'Return every stored field per item.' },
       },
     },
-    desktopOnlyArgs: ['typeTag', 'readiness', 'inbox'],
+    desktopOnlyArgs: ['typeTag', 'readiness', 'inbox', 'workspacePath'],
   },
   {
     name: 'tracker_get',
@@ -644,6 +644,7 @@ export const PAGE_TOOL_CONTRACT: readonly PageToolContract[] = [
       properties: { id: { type: 'string', description: 'The item id or issue key (e.g. NIM-123).' } },
       required: ['id'],
     },
+    desktopOnlyArgs: ['workspacePath'],
   },
   {
     name: 'tracker_create',
@@ -667,7 +668,7 @@ export const PAGE_TOOL_CONTRACT: readonly PageToolContract[] = [
     },
     desktopOnlyArgs: [
       'dueDate', 'progress', 'assigneeEmail', 'reporterEmail', 'assigneeId', 'reporterId',
-      'labels', 'linkedCommitSha', 'typeTags', 'linkSession',
+      'labels', 'linkedCommitSha', 'typeTags', 'linkSession', 'linkedPullRequests', 'workspacePath',
     ],
   },
   {
@@ -696,7 +697,7 @@ export const PAGE_TOOL_CONTRACT: readonly PageToolContract[] = [
     },
     desktopOnlyArgs: [
       'linkSession', 'published', 'dueDate', 'progress', 'assigneeEmail', 'reporterEmail',
-      'assigneeId', 'reporterId', 'labels', 'linkedCommitSha', 'typeTags',
+      'assigneeId', 'reporterId', 'labels', 'linkedCommitSha', 'typeTags', 'linkedPullRequests', 'workspacePath',
     ],
     remoteOnlyArgs: ['expectedRevision'],
   },

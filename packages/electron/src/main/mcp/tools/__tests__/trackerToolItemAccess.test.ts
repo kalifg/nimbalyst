@@ -9,7 +9,21 @@
  * to.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+
+const rootGroups: Array<{
+  path: string;
+  allowFilesystemAccess: boolean;
+  allowGitCommits: boolean;
+  allowCrossProjectSessions: boolean;
+}> = [];
+
+vi.mock('../../../utils/store', () => ({
+  getWorkspaceRootGroups: () => rootGroups,
+  getDefaultCrossProjectSessionMode: () => 'root-groups-and-allowlist',
+  getProjectCrossProjectSessionAccess: () => ({ mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] }),
+}));
+
 import { resolveTrackerItemFromDocumentService, resolveTrackerRowByReference } from '../trackerToolItemAccess';
 
 interface Row {
@@ -103,5 +117,30 @@ describe('resolveTrackerRowByReference', () => {
   it('keeps refusing recycled LC keys', async () => {
     const db = fakeDb(ROWS);
     await expect(resolveTrackerRowByReference(db, 'LC-7', '/src/app')).resolves.toBeNull();
+  });
+
+  describe('cross-project task resolution', () => {
+    beforeEach(() => {
+      rootGroups.length = 0;
+    });
+
+    it('resolves a task in another project when both projects share a Workspace Root Group', async () => {
+      const db = fakeDb(ROWS);
+      // Isolated by default: /src/site cannot see /src/app's NIM-212
+      await expect(resolveTrackerRowByReference(db, 'NIM-212', '/src/site')).resolves.toBeNull();
+
+      // Enable Root Group at /src
+      rootGroups.push({
+        path: '/src',
+        allowFilesystemAccess: true,
+        allowGitCommits: true,
+        allowCrossProjectSessions: true,
+      });
+
+      await expect(resolveTrackerRowByReference(db, 'NIM-212', '/src/site')).resolves.toMatchObject({
+        id: 'c',
+        workspace: '/src/app',
+      });
+    });
   });
 });

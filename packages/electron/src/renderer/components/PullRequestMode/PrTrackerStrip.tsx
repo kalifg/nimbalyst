@@ -30,10 +30,11 @@ import type { LinkedPullRequest } from '@nimbalyst/runtime/core/TrackerRecord';
 import { FloatingPortal, useFloatingMenu } from '../../hooks/useFloatingMenu';
 import { dispatchOpenSessionInTab } from '../../store/actions/sessionHistoryActions';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
+import { prRemoteAtom } from '../../store/atoms/pullRequests';
+import { sessionRegistryAtom, type SessionMeta } from '../../store/atoms/sessions';
 import { statusOptionFor, trackerColorStyle } from './PrTrackerBadge';
 import { compareTrackerUpdatedAtDesc } from './prTrackerSort';
 import type { PrTrackerContext } from './usePrTrackerContext';
-import type { SessionMeta } from '../../store/atoms/sessions';
 
 interface PrTrackerStripProps {
   remote: string;
@@ -148,12 +149,15 @@ const MAX_INLINE_SESSION_CHIPS = 2;
  */
 function LinkedSessions({
   sessions,
+  workspacePath,
   onOpen,
 }: {
   sessions: SessionMeta[];
-  onOpen: (sessionId: string) => void;
+  workspacePath?: string | null;
+  onOpen: (sessionId: string, sessionWorkspaceId?: string) => void;
 }): JSX.Element | null {
   const menu = useFloatingMenu({ placement: 'bottom-start' });
+  const localRegistry = useAtomValue(sessionRegistryAtom);
   if (sessions.length === 0) return null;
 
   const inline = sessions.slice(0, MAX_INLINE_SESSION_CHIPS);
@@ -161,14 +165,41 @@ function LinkedSessions({
 
   return (
     <span className="pr-linked-sessions inline-flex items-center gap-1" data-testid="pr-linked-sessions">
-      {inline.map((session) => (
-        <SessionReferenceChip
-          key={session.id}
-          sessionId={session.id}
-          variant="compact"
-          onOpen={onOpen}
-        />
-      ))}
+      {inline.map((session) => {
+        const isCrossProject = Boolean(
+          session.workspaceId && workspacePath && session.workspaceId !== workspacePath,
+        );
+        if (!isCrossProject) {
+          return (
+            <SessionReferenceChip
+              key={session.id}
+              sessionId={session.id}
+              variant="compact"
+              onOpen={(id) => onOpen(id, session.workspaceId)}
+            />
+          );
+        }
+        const projectName = session.workspaceId?.split('/').filter(Boolean).pop();
+        return (
+          <button
+            key={session.id}
+            type="button"
+            onClick={() => onOpen(session.id, session.workspaceId)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-nim-muted hover:text-nim bg-nim-tertiary/60 hover:bg-nim-tertiary border border-nim rounded transition-colors max-w-[220px]"
+            title={
+              projectName
+                ? `${session.title} (${projectName})`
+                : session.title
+            }
+          >
+            <ProviderIcon provider={session.provider || 'claude'} size={12} className="shrink-0" />
+            <span className="truncate">{session.title}</span>
+            {projectName && (
+              <span className="text-[10px] text-nim-faint shrink-0">({projectName})</span>
+            )}
+          </button>
+        );
+      })}
       {overflow.length > 0 && (
         <>
           <button
@@ -191,19 +222,28 @@ function LinkedSessions({
                 {...menu.getFloatingProps()}
                 className="z-50 min-w-[260px] max-w-[380px] bg-nim-secondary border border-nim rounded-md shadow-lg py-1"
               >
-                {overflow.map((session) => (
-                  <button
-                    key={session.id}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-nim-muted hover:bg-nim-tertiary hover:text-nim transition-colors"
-                    onClick={() => {
-                      menu.setIsOpen(false);
-                      onOpen(session.id);
-                    }}
-                  >
-                    <ProviderIcon provider={session.provider || 'claude'} size={13} className="shrink-0" />
-                    <span className="truncate">{session.title}</span>
-                  </button>
-                ))}
+                {overflow.map((session) => {
+                  const projectName =
+                    session.workspaceId && workspacePath && session.workspaceId !== workspacePath
+                      ? session.workspaceId.split('/').filter(Boolean).pop()
+                      : null;
+                  return (
+                    <button
+                      key={session.id}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs text-nim-muted hover:bg-nim-tertiary hover:text-nim transition-colors"
+                      onClick={() => {
+                        menu.setIsOpen(false);
+                        onOpen(session.id, session.workspaceId);
+                      }}
+                    >
+                      <ProviderIcon provider={session.provider || 'claude'} size={13} className="shrink-0" />
+                      <span className="truncate">{session.title}</span>
+                      {projectName && (
+                        <span className="ml-auto text-[10px] text-nim-faint shrink-0">{projectName}</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </FloatingPortal>
           )}
@@ -213,15 +253,21 @@ function LinkedSessions({
   );
 }
 
-/** Search picker linking any existing tracker item to this PR. */
+/** Search picker linking any existing tracker item (local or cross-project) to this PR. */
 function LinkTrackerItemButton({
   remote,
   prNumber,
   alreadyLinkedIds,
+  workspacePath,
+  extraItems,
+  onLinked,
 }: {
   remote: string;
   prNumber: number;
   alreadyLinkedIds: Set<string>;
+  workspacePath?: string | null;
+  extraItems?: TrackerRecord[];
+  onLinked?: () => void;
 }): JSX.Element {
   const menu = useFloatingMenu({ placement: 'bottom-end' });
   const [query, setQuery] = useState('');
@@ -230,17 +276,30 @@ function LinkTrackerItemButton({
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return allItems
-      .filter((item) => !item.archived && !alreadyLinkedIds.has(item.id))
-      .filter(
-        (item) =>
-          !q ||
+    const byId = new Map<string, TrackerRecord>();
+    for (const item of allItems) {
+      if (!item.archived && !alreadyLinkedIds.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+    for (const item of extraItems ?? []) {
+      if (!item.archived && !alreadyLinkedIds.has(item.id) && !byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+    return Array.from(byId.values())
+      .filter((item) => {
+        if (!q) return true;
+        const proj = item.system.workspace?.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+        return (
           getRecordTitle(item).toLowerCase().includes(q) ||
-          item.issueKey?.toLowerCase().includes(q),
-      )
+          item.issueKey?.toLowerCase().includes(q) ||
+          proj.includes(q)
+        );
+      })
       .sort(compareTrackerUpdatedAtDesc)
-      .slice(0, 8);
-  }, [allItems, alreadyLinkedIds, query]);
+      .slice(0, 10);
+  }, [allItems, extraItems, alreadyLinkedIds, query]);
 
   const linkItem = async (record: TrackerRecord) => {
     if (linkingId) return;
@@ -254,6 +313,7 @@ function LinkTrackerItemButton({
         { remote: remote.toLowerCase(), number: prNumber, url: buildPrUrl(remote.toLowerCase(), prNumber) },
       ];
       await updateItemFields(record, { linkedPullRequests });
+      onLinked?.();
       menu.setIsOpen(false);
       setQuery('');
     } catch (err) {
@@ -283,34 +343,163 @@ function LinkTrackerItemButton({
             ref={menu.refs.setFloating}
             style={menu.floatingStyles}
             {...menu.getFloatingProps()}
-            className="z-50 w-[300px] bg-nim-secondary border border-nim rounded-md shadow-lg p-2"
+            className="z-50 w-[320px] bg-nim-secondary border border-nim rounded-md shadow-lg p-2"
           >
             <input
               autoFocus
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search items by title or key"
+              placeholder="Search items by title, key, or project"
               className="nim-input w-full h-7 text-xs mb-1"
               data-testid="pr-link-tracker-search"
             />
             {candidates.length === 0 ? (
               <div className="px-2 py-2 text-xs text-nim-faint">No matching items</div>
             ) : (
-              candidates.map((item) => (
-                <button
-                  key={item.id}
-                  disabled={linkingId != null}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs text-nim-muted hover:bg-nim-tertiary hover:text-nim rounded transition-colors disabled:opacity-50"
-                  onClick={() => void linkItem(item)}
-                >
-                  {item.issueKey && (
-                    <span className="font-mono text-[10px] text-nim-faint shrink-0">{item.issueKey}</span>
-                  )}
-                  <span className="truncate">{getRecordTitle(item)}</span>
-                  <span className="ml-auto text-[10px] text-nim-faint shrink-0">{item.primaryType}</span>
-                </button>
-              ))
+              candidates.map((item) => {
+                const isOtherProject = Boolean(
+                  item.system.workspace && workspacePath && item.system.workspace !== workspacePath,
+                );
+                const projectName = isOtherProject
+                  ? item.system.workspace.split('/').filter(Boolean).pop()
+                  : null;
+                return (
+                  <button
+                    key={item.id}
+                    disabled={linkingId != null}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs text-nim-muted hover:bg-nim-tertiary hover:text-nim rounded transition-colors disabled:opacity-50"
+                    onClick={() => void linkItem(item)}
+                  >
+                    {item.issueKey && (
+                      <span className="font-mono text-[10px] text-nim-faint shrink-0">{item.issueKey}</span>
+                    )}
+                    <span className="truncate">{getRecordTitle(item)}</span>
+                    <span className="ml-auto flex items-center gap-1 text-[10px] text-nim-faint shrink-0">
+                      {projectName && <span className="px-1 rounded bg-nim-tertiary">{projectName}</span>}
+                      <span>{item.primaryType}</span>
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </FloatingPortal>
+      )}
+    </>
+  );
+}
+
+/** Search picker linking any existing session (local or cross-project) directly to this PR. */
+function LinkSessionButton({
+  remote,
+  prNumber,
+  workspacePath,
+  linkableSessions,
+  onLinked,
+}: {
+  remote: string;
+  prNumber: number;
+  workspacePath?: string | null;
+  linkableSessions: SessionMeta[];
+  onLinked?: () => void;
+}): JSX.Element | null {
+  const menu = useFloatingMenu({ placement: 'bottom-end' });
+  const [query, setQuery] = useState('');
+  const [linkingId, setLinkingId] = useState<string | null>(null);
+
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return linkableSessions
+      .filter((s) => {
+        if (!q) return true;
+        const proj = s.workspaceId?.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+        return (s.title || '').toLowerCase().includes(q) || proj.includes(q);
+      })
+      .slice(0, 10);
+  }, [linkableSessions, query]);
+
+  if (!workspacePath) return null;
+
+  const linkSession = async (session: SessionMeta) => {
+    if (linkingId) return;
+    setLinkingId(session.id);
+    try {
+      await window.electronAPI?.invoke('pr:link-session', {
+        workspacePath,
+        sessionId: session.id,
+        remote: remote.toLowerCase(),
+        number: prNumber,
+        url: buildPrUrl(remote.toLowerCase(), prNumber),
+      });
+      onLinked?.();
+      menu.setIsOpen(false);
+      setQuery('');
+    } catch (err) {
+      console.error('[PrTrackerStrip] Failed to link session to PR:', err);
+    } finally {
+      setLinkingId(null);
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={menu.refs.setReference}
+        {...menu.getReferenceProps()}
+        type="button"
+        data-testid="pr-link-session"
+        className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-nim-faint hover:text-nim rounded transition-colors"
+        onClick={() => menu.setIsOpen(!menu.isOpen)}
+        title="Link an AI session to this PR"
+      >
+        <MaterialSymbol icon="chat_add_on" size={13} />
+        Link session
+      </button>
+      {menu.isOpen && (
+        <FloatingPortal>
+          <div
+            ref={menu.refs.setFloating}
+            style={menu.floatingStyles}
+            {...menu.getFloatingProps()}
+            className="z-50 w-[320px] bg-nim-secondary border border-nim rounded-md shadow-lg p-2"
+          >
+            <input
+              autoFocus
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search sessions by title or project"
+              className="nim-input w-full h-7 text-xs mb-1"
+              data-testid="pr-link-session-search"
+            />
+            {candidates.length === 0 ? (
+              <div className="px-2 py-2 text-xs text-nim-faint">No matching sessions</div>
+            ) : (
+              candidates.map((session) => {
+                const isOtherProject = Boolean(
+                  session.workspaceId && workspacePath && session.workspaceId !== workspacePath,
+                );
+                const projectName = isOtherProject
+                  ? session.workspaceId?.split('/').filter(Boolean).pop()
+                  : null;
+                return (
+                  <button
+                    key={session.id}
+                    disabled={linkingId != null}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs text-nim-muted hover:bg-nim-tertiary hover:text-nim rounded transition-colors disabled:opacity-50"
+                    onClick={() => void linkSession(session)}
+                  >
+                    <ProviderIcon provider={session.provider || 'claude'} size={12} className="shrink-0" />
+                    <span className="truncate">{session.title || 'Untitled Session'}</span>
+                    {projectName && (
+                      <span className="ml-auto px-1 rounded bg-nim-tertiary text-[10px] text-nim-faint shrink-0">
+                        {projectName}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         </FloatingPortal>
@@ -366,11 +555,16 @@ export function PrTrackerStrip({
   prState,
   onOpenSession,
 }: PrTrackerStripProps): JSX.Element {
-  const { items, primary, sessions } = context;
+  const { items, primary, sessions, linkableItems, linkableSessions, refreshContext } = context;
   const alreadyLinkedIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
   const setWindowMode = useSetAtom(setWindowModeAtom);
+  const workspacePath = useAtomValue(prRemoteAtom)?.workspacePath ?? null;
 
-  const openSession = (sessionId: string) => {
+  const openSession = (sessionId: string, sessionWorkspaceId?: string) => {
+    if (sessionWorkspaceId && workspacePath && sessionWorkspaceId !== workspacePath) {
+      void window.electronAPI?.invoke('workspace:open', sessionWorkspaceId);
+      return;
+    }
     if (onOpenSession) {
       onOpenSession(sessionId);
       return;
@@ -378,30 +572,64 @@ export function PrTrackerStrip({
     void dispatchOpenSessionInTab(sessionId).then(() => setWindowMode('agent'));
   };
 
+  const openTrackerItem = (item: TrackerRecord) => {
+    if (item.system.workspace && workspacePath && item.system.workspace !== workspacePath) {
+      void window.electronAPI?.invoke('workspace:open', item.system.workspace);
+      return;
+    }
+    navigateToTrackerItem(item.id);
+  };
+
   const notes = typeof primary?.fields.notes === 'string' ? primary.fields.notes : '';
 
   return (
     <div className="pr-tracker-strip px-4 pb-1" data-testid="pr-tracker-strip">
       <div className="flex items-center gap-2 flex-wrap min-w-0">
-        {items.map((item) => (
-          <span key={item.id} className="inline-flex items-center gap-1 min-w-0">
-            {item.issueKey && (
+        {items.map((item) => {
+          const isOtherProject = Boolean(
+            item.system.workspace && workspacePath && item.system.workspace !== workspacePath,
+          );
+          const projectName = isOtherProject
+            ? item.system.workspace.split('/').filter(Boolean).pop()
+            : null;
+          const displayRef = item.issueKey || getRecordTitle(item);
+          return (
+            <span key={item.id} className="inline-flex items-center gap-1 min-w-0">
               <button
                 type="button"
                 data-testid="pr-tracker-chip"
-                className="font-mono text-[11px] text-nim-muted hover:text-nim hover:underline transition-colors"
-                onClick={() => navigateToTrackerItem(item.id)}
-                title={`Open ${item.issueKey} in tracker`}
+                className="font-mono text-[11px] text-nim-muted hover:text-nim hover:underline transition-colors truncate max-w-[200px]"
+                onClick={() => openTrackerItem(item)}
+                title={
+                  projectName
+                    ? `Open ${displayRef} in ${projectName}`
+                    : `Open ${displayRef} in tracker`
+                }
               >
-                {item.issueKey}
+                {displayRef}
+                {projectName ? ` (${projectName})` : ''}
               </button>
-            )}
-            <StatusPill record={item} />
-            {prState === 'merged' && <StaleItemHint record={item} />}
-          </span>
-        ))}
-        <LinkedSessions sessions={sessions} onOpen={openSession} />
-        <LinkTrackerItemButton remote={remote} prNumber={prNumber} alreadyLinkedIds={alreadyLinkedIds} />
+              <StatusPill record={item} />
+              {prState === 'merged' && <StaleItemHint record={item} />}
+            </span>
+          );
+        })}
+        <LinkedSessions sessions={sessions} workspacePath={workspacePath} onOpen={openSession} />
+        <LinkTrackerItemButton
+          remote={remote}
+          prNumber={prNumber}
+          alreadyLinkedIds={alreadyLinkedIds}
+          workspacePath={workspacePath}
+          extraItems={linkableItems}
+          onLinked={refreshContext}
+        />
+        <LinkSessionButton
+          remote={remote}
+          prNumber={prNumber}
+          workspacePath={workspacePath}
+          linkableSessions={linkableSessions ?? []}
+          onLinked={refreshContext}
+        />
       </div>
       {notes && (
         <div

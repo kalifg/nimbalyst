@@ -51,6 +51,8 @@ export interface SessionMeta {
   tags?: string[];
   // Linked tracker item IDs (from metadata JSONB)
   linkedTrackerItemIds?: string[];
+  // Linked pull requests (from metadata JSONB)
+  linkedPullRequests?: Array<{ remote: string; number: number; url?: string }>;
   /** Last persisted context-window fill (metadata.tokenUsage.currentContext). */
   contextUsage?: SessionContextUsage;
   // Branch tracking - SEPARATE from hierarchical parentSessionId

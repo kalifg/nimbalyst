@@ -1776,6 +1776,19 @@ export class MessageStreamingHandler {
                       effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
                       permissionsPath = session.worktreeProjectPath || permissionsPath;
                     }
+                  } else if (!session.worktreeId) {
+                    const fileCandidate = extractFilePath(trackArgs);
+                    if (fileCandidate) {
+                      const absCandidate = path.isAbsolute(fileCandidate)
+                        ? path.normalize(fileCandidate)
+                        : path.resolve(effectiveWorkspacePath, fileCandidate);
+                      const inferredWorktreePath = this.svc.inferWorktreePathFromFilePath(workspacePath, absCandidate);
+                      if (inferredWorktreePath) {
+                        await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
+                        effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
+                        permissionsPath = session.worktreeProjectPath || permissionsPath;
+                      }
+                    }
                   }
 
                   // Codex reuses raw item IDs (e.g. `item_0`) across turns, so we

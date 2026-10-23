@@ -7,6 +7,9 @@ import {
   setAdvancedSettingsAtom,
   aiDebugSettingsAtom,
   setAIDebugSettingsAtom,
+  type WorkspaceRootGroupInfo,
+  type GlobalAccessibleDirectoryInfo,
+  type DefaultCrossProjectSessionMode,
 } from '../../store/atoms/appSettings';
 import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
@@ -77,6 +80,11 @@ export function AgentFeaturesPanel() {
     codexEnabled: false,
     claudeGeneratedExtensionWorkflowsEnabled: false,
   });
+  const [workspaceRootGroups, setWorkspaceRootGroups] = useState<WorkspaceRootGroupInfo[]>([]);
+  const [globalDefaultDirectories, setGlobalDefaultDirectories] = useState<GlobalAccessibleDirectoryInfo[]>([]);
+  const [defaultCrossProjectSessionMode, setDefaultCrossProjectSessionMode] =
+    useState<DefaultCrossProjectSessionMode>('root-groups-and-allowlist');
+  const [homeDir, setHomeDir] = useState<string>('');
 
   const isDevelopment = import.meta.env.DEV;
 
@@ -144,6 +152,164 @@ export function AgentFeaturesPanel() {
     };
     void loadAttachmentSettings();
   }, []);
+
+  const loadIsolationSettings = useCallback(async () => {
+    try {
+      const res = (await window.electronAPI?.invoke?.('permissions:getIsolationSettings')) as {
+        workspaceRootGroups?: WorkspaceRootGroupInfo[];
+        globalDefaultDirectories?: GlobalAccessibleDirectoryInfo[];
+        defaultCrossProjectSessionMode?: DefaultCrossProjectSessionMode;
+        homeDir?: string;
+      } | null;
+      if (res) {
+        setWorkspaceRootGroups(res.workspaceRootGroups ?? []);
+        setGlobalDefaultDirectories(res.globalDefaultDirectories ?? []);
+        if (res.defaultCrossProjectSessionMode) {
+          setDefaultCrossProjectSessionMode(res.defaultCrossProjectSessionMode);
+        }
+        if (res.homeDir) {
+          setHomeDir(res.homeDir);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load isolation settings:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadIsolationSettings();
+  }, [loadIsolationSettings]);
+
+  const handleAddRootGroup = useCallback(async () => {
+    try {
+      const result = await window.electronAPI.invoke('dialog:openDirectory', {
+        title: 'Select Workspace Root Group Directory (e.g. ~/src/ChessCom)',
+        buttonLabel: 'Add Root Group',
+      });
+      if (result?.filePaths?.[0]) {
+        const dirPath = result.filePaths[0];
+        const next: WorkspaceRootGroupInfo[] = [
+          ...workspaceRootGroups.filter((g) => g.path !== dirPath),
+          {
+            path: dirPath,
+            allowFilesystemAccess: true,
+            allowGitCommits: true,
+            allowCrossProjectSessions: true,
+            inheritTrust: true,
+          },
+        ];
+        const saved = await window.electronAPI.invoke('permissions:setWorkspaceRootGroups', next);
+        if (saved?.workspaceRootGroups) {
+          setWorkspaceRootGroups(saved.workspaceRootGroups);
+        } else {
+          setWorkspaceRootGroups(next);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to add workspace root group:', err);
+    }
+  }, [workspaceRootGroups]);
+
+  const handleUpdateRootGroup = useCallback(
+    async (pathKey: string, patch: Partial<WorkspaceRootGroupInfo>) => {
+      const next = workspaceRootGroups.map((g) => (g.path === pathKey ? { ...g, ...patch } : g));
+      setWorkspaceRootGroups(next);
+      try {
+        const saved = await window.electronAPI.invoke('permissions:setWorkspaceRootGroups', next);
+        if (saved?.workspaceRootGroups) {
+          setWorkspaceRootGroups(saved.workspaceRootGroups);
+        }
+      } catch (err) {
+        console.error('Failed to update workspace root group:', err);
+      }
+    },
+    [workspaceRootGroups],
+  );
+
+  const handleRemoveRootGroup = useCallback(
+    async (pathKey: string) => {
+      const next = workspaceRootGroups.filter((g) => g.path !== pathKey);
+      setWorkspaceRootGroups(next);
+      try {
+        const saved = await window.electronAPI.invoke('permissions:setWorkspaceRootGroups', next);
+        if (saved?.workspaceRootGroups) {
+          setWorkspaceRootGroups(saved.workspaceRootGroups);
+        }
+      } catch (err) {
+        console.error('Failed to remove workspace root group:', err);
+      }
+    },
+    [workspaceRootGroups],
+  );
+
+  const handleAddGlobalDefaultDir = useCallback(async (explicitPath?: string) => {
+    try {
+      let dirPath = explicitPath;
+      if (!dirPath) {
+        const result = await window.electronAPI.invoke('dialog:openDirectory', {
+          title: 'Select Global Default Accessible Directory',
+          buttonLabel: 'Add Directory',
+        });
+        dirPath = result?.filePaths?.[0];
+      }
+      if (dirPath) {
+        const next: GlobalAccessibleDirectoryInfo[] = [
+          ...globalDefaultDirectories.filter((d) => d.path !== dirPath),
+          { path: dirPath, allowGitCommits: true },
+        ];
+        const saved = await window.electronAPI.invoke('permissions:setGlobalDefaultDirectories', next);
+        setGlobalDefaultDirectories(saved?.globalDefaultDirectories ?? next);
+      }
+    } catch (err) {
+      console.error('Failed to add global default directory:', err);
+    }
+  }, [globalDefaultDirectories]);
+
+  const handleToggleGlobalDirCommits = useCallback(
+    async (pathKey: string, allowGitCommits: boolean) => {
+      const next = globalDefaultDirectories.map((d) =>
+        d.path === pathKey ? { ...d, allowGitCommits } : d,
+      );
+      setGlobalDefaultDirectories(next);
+      try {
+        const saved = await window.electronAPI.invoke('permissions:setGlobalDefaultDirectories', next);
+        if (saved?.globalDefaultDirectories) {
+          setGlobalDefaultDirectories(saved.globalDefaultDirectories);
+        }
+      } catch (err) {
+        console.error('Failed to update global default directory:', err);
+      }
+    },
+    [globalDefaultDirectories],
+  );
+
+  const handleRemoveGlobalDefaultDir = useCallback(
+    async (pathKey: string) => {
+      const next = globalDefaultDirectories.filter((d) => d.path !== pathKey);
+      setGlobalDefaultDirectories(next);
+      try {
+        const saved = await window.electronAPI.invoke('permissions:setGlobalDefaultDirectories', next);
+        if (saved?.globalDefaultDirectories) {
+          setGlobalDefaultDirectories(saved.globalDefaultDirectories);
+        }
+      } catch (err) {
+        console.error('Failed to remove global default directory:', err);
+      }
+    },
+    [globalDefaultDirectories],
+  );
+
+  const handleDefaultCrossProjectModeChange = useCallback(
+    async (mode: DefaultCrossProjectSessionMode) => {
+      setDefaultCrossProjectSessionMode(mode);
+      try {
+        await window.electronAPI.invoke('permissions:setDefaultCrossProjectSessionMode', mode);
+      } catch (err) {
+        console.error('Failed to save default cross-project session mode:', err);
+      }
+    },
+    [],
+  );
 
   const saveAttachmentStaging = useCallback(async (
     mode: AttachmentStagingMode,
@@ -380,6 +546,205 @@ export function AgentFeaturesPanel() {
           {attachmentStagingError && (
             <p className="select-text mb-0 mt-2 text-xs text-[var(--nim-error)]">{attachmentStagingError}</p>
           )}
+        </div>
+      </div>
+
+      {/* Workspace Isolation & Shared Roots Section */}
+      <div
+        className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]"
+        data-testid="workspace-isolation-settings"
+      >
+        <div className="mb-4">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <h4 className="provider-panel-section-title text-base font-semibold text-[var(--nim-text)] m-0">
+              Workspace Root Groups (Multi-Repo Ecosystems)
+            </h4>
+            <button
+              type="button"
+              className="btn-secondary px-3 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer flex items-center gap-1"
+              onClick={handleAddRootGroup}
+              data-testid="add-workspace-root-group-btn"
+            >
+              <MaterialSymbol icon="add" size={14} />
+              Add Root Group
+            </button>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
+            Define parent directories (such as a multi-repo root folder) where all child projects share a unified boundary. Any project opened inside a Root Group can edit and commit across repositories under that root and orchestrate sibling project sessions.
+          </p>
+
+          {workspaceRootGroups.length === 0 ? (
+            <div className="text-xs text-[var(--nim-text-faint)] py-3 px-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
+              No Workspace Root Groups configured. Projects are isolated to their own directory unless configured here or in Project Settings.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {workspaceRootGroups.map((group) => (
+                <div
+                  key={group.path}
+                  className="workspace-root-group-card rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3"
+                  data-testid="workspace-root-group-item"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[var(--nim-border)]">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold font-mono text-[var(--nim-text)] truncate" title={group.path}>
+                        {group.path}
+                      </div>
+                      {typeof group.repoCount === 'number' && (
+                        <div className="text-[11px] text-[var(--nim-text-muted)]">
+                          {group.repoCount} {group.repoCount === 1 ? 'git repository' : 'git repositories'} discovered directly under root · Applies to all nested repos
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="px-2 py-1 rounded text-xs text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
+                      onClick={() => void handleRemoveRootGroup(group.path)}
+                      title="Remove Root Group"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[var(--nim-text)]">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={group.allowFilesystemAccess}
+                        onChange={(e) =>
+                          void handleUpdateRootGroup(group.path, { allowFilesystemAccess: e.target.checked })
+                        }
+                      />
+                      <span>Shared filesystem access under root</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={group.allowGitCommits}
+                        onChange={(e) =>
+                          void handleUpdateRootGroup(group.path, { allowGitCommits: e.target.checked })
+                        }
+                      />
+                      <span>Allow git commits in any repo under root</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={group.allowCrossProjectSessions}
+                        onChange={(e) =>
+                          void handleUpdateRootGroup(group.path, { allowCrossProjectSessions: e.target.checked })
+                        }
+                      />
+                      <span>Shared cross-project session control</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={group.inheritTrust === true}
+                        onChange={(e) =>
+                          void handleUpdateRootGroup(group.path, { inheritTrust: e.target.checked })
+                        }
+                      />
+                      <span>Auto-trust projects under root</span>
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Global Default Accessible Directories */}
+        <div className="mb-4 pt-3 border-t border-[var(--nim-border)]">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <h4 className="provider-panel-section-title text-sm font-semibold text-[var(--nim-text)] m-0">
+              Global Default Accessible Directories
+            </h4>
+            <div className="flex items-center gap-2">
+              {homeDir && !globalDefaultDirectories.some((d) => d.path === homeDir) && (
+                <button
+                  type="button"
+                  className="btn-secondary px-2.5 py-1 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
+                  onClick={() => void handleAddGlobalDefaultDir(homeDir)}
+                  data-testid="add-home-default-dir-btn"
+                >
+                  + Add Home (~)
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-secondary px-2.5 py-1 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
+                onClick={() => void handleAddGlobalDefaultDir()}
+                data-testid="add-global-default-dir-btn"
+              >
+                + Add Default Directory
+              </button>
+            </div>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-2.5">
+            Directories that all projects can access by default without adding them to each project individually. Sensitive credential paths (such as <code>~/.ssh</code> and <code>~/.aws</code>) remain protected.
+          </p>
+
+          {globalDefaultDirectories.length === 0 ? (
+            <div className="text-xs text-[var(--nim-text-faint)] py-3 px-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
+              No global default directories configured.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {globalDefaultDirectories.map((dir) => (
+                <div
+                  key={dir.path}
+                  className="global-default-dir-item flex items-center justify-between gap-3 p-2.5 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]"
+                  data-testid="global-default-dir-item"
+                >
+                  <span className="text-xs font-mono text-[var(--nim-text)] truncate flex-1" title={dir.path}>
+                    {dir.path}
+                  </span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <label className="flex items-center gap-1.5 text-xs text-[var(--nim-text-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dir.allowGitCommits}
+                        onChange={(e) => void handleToggleGlobalDirCommits(dir.path, e.target.checked)}
+                      />
+                      <span>Allow Git Commits</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="px-2 py-0.5 rounded text-xs text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
+                      onClick={() => void handleRemoveGlobalDefaultDir(dir.path)}
+                      title="Remove default directory"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Default Cross-Project Session Policy */}
+        <div className="pt-3 border-t border-[var(--nim-border)] flex items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-[var(--nim-text)]">
+              Default Cross-Project Session Policy
+            </div>
+            <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
+              Default session isolation behavior for projects that use the inherited session policy.
+            </div>
+          </div>
+          <select
+            value={defaultCrossProjectSessionMode}
+            onChange={(e) =>
+              void handleDefaultCrossProjectModeChange(e.target.value as DefaultCrossProjectSessionMode)
+            }
+            className="py-1.5 px-2.5 rounded-md text-xs bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
+            data-testid="default-cross-project-session-mode-select"
+          >
+            <option value="isolated">Isolated per project only</option>
+            <option value="root-groups-and-allowlist">Allow within Root Groups &amp; allowlists</option>
+            <option value="all-projects">Allow all projects by default</option>
+          </select>
         </div>
       </div>
 
