@@ -3,6 +3,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MCPServerConfig } from '../ProtocolInterface';
+import { MCP_CORE } from '../../services/mcpTopology';
 
 export interface CursorAgentPluginOptions {
   nimbalystSessionId: string;
@@ -11,6 +12,7 @@ export interface CursorAgentPluginOptions {
   endpointDescriptorPath: string;
   nodeExecutable?: string;
   tempRoot?: string;
+  releaseAfterMs?: number;
 }
 
 export interface CursorAgentPluginResult {
@@ -19,6 +21,15 @@ export interface CursorAgentPluginResult {
 }
 
 const INTERNAL_SERVER_PREFIX = 'nimbalyst';
+
+/**
+ * cursor-agent fails every MCP call after 60s (`MCP error -32001`), sends no
+ * progress token, and offers no timeout setting outside `cursor-agent worker`.
+ * Questions that stay answerable after their call is abandoned are released
+ * before that, so the agent ends its turn instead of reading a timeout.
+ */
+export const CURSOR_RELEASED_QUESTION_TOOLS: readonly string[] = ['AskUserQuestion', 'PromptForUserInput'];
+export const CURSOR_QUESTION_RELEASE_AFTER_MS = 50_000;
 
 export async function writeCursorAgentPlugin(
   options: CursorAgentPluginOptions,
@@ -37,11 +48,7 @@ export async function writeCursorAgentPlugin(
     sessionHash,
   );
   const manifestDir = join(pluginPath, '.cursor-plugin');
-  const rulesDir = join(pluginPath, 'rules');
-  await Promise.all([
-    mkdir(manifestDir, { recursive: true, mode: 0o700 }),
-    mkdir(rulesDir, { recursive: true, mode: 0o700 }),
-  ]);
+  await mkdir(manifestDir, { recursive: true, mode: 0o700 });
 
   const proxyPath = join(pluginPath, 'nimbalyst-mcp-proxy.mjs');
   const manifest = {
@@ -52,11 +59,12 @@ export async function writeCursorAgentPlugin(
   await Promise.all([
     writePrivateJson(join(manifestDir, 'plugin.json'), manifest),
     writePrivateJson(join(pluginPath, 'mcp.json'), { mcpServers: servers }),
-    writeFile(
-      join(rulesDir, 'nimbalyst.mdc'),
-      `---\ndescription: Nimbalyst host integration\nalwaysApply: true\n---\n\n${options.systemPrompt}\n`,
-      { encoding: 'utf8', mode: 0o600 },
-    ),
+    // The CLI ignores plugin rules (measured on 2026.10.22), but it does put
+    // an MCP server's `initialize` instructions in front of the model.
+    writeFile(join(pluginPath, 'instructions.md'), `${options.systemPrompt}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    }),
     writeFile(proxyPath, CURSOR_MCP_PROXY_SOURCE, { encoding: 'utf8', mode: 0o700 }),
   ]);
   await chmod(proxyPath, 0o700);
@@ -82,6 +90,15 @@ function buildPluginMcpServers(
       env: {
         ELECTRON_RUN_AS_NODE: '1',
         NIMBALYST_MCP_ENDPOINT_DESCRIPTOR: options.endpointDescriptorPath,
+        ...(name === MCP_CORE
+          ? {
+              NIMBALYST_MCP_INSTRUCTIONS_FILE: '${CURSOR_PLUGIN_ROOT}/instructions.md',
+              NIMBALYST_MCP_RELEASED_TOOLS: CURSOR_RELEASED_QUESTION_TOOLS.join(','),
+              NIMBALYST_MCP_RELEASE_AFTER_MS: String(
+                options.releaseAfterMs ?? CURSOR_QUESTION_RELEASE_AFTER_MS,
+              ),
+            }
+          : {}),
       },
     };
   }
@@ -114,6 +131,12 @@ export const CURSOR_MCP_PROXY_SOURCE = `#!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 
 const descriptorPath = process.env.NIMBALYST_MCP_ENDPOINT_DESCRIPTOR;
+const instructionsPath = process.env.NIMBALYST_MCP_INSTRUCTIONS_FILE;
+const releasedTools = new Set((process.env.NIMBALYST_MCP_RELEASED_TOOLS || '').split(',').filter(Boolean));
+const releaseAfterMs = Number(process.env.NIMBALYST_MCP_RELEASE_AFTER_MS) || 50000;
+const RELEASE_TEXT = 'Nimbalyst is showing this to the user and keeps it open, but Cursor Agent'
+  + ' stops waiting for a tool after 60 seconds. End your turn now without asking'
+  + ' the question again in chat. The answer will arrive as the next user message.';
 const targetPort = process.argv[2];
 const targetPath = process.argv[3];
 const targetSearch = process.argv[4] || '';
@@ -126,6 +149,10 @@ const targetUrl = new URL(targetPath + targetSearch, 'http://127.0.0.1:' + targe
 let initMessage = null;
 let protocolVersion = null;
 let mcpSessionId = null;
+let ready = Promise.resolve();
+let notificationsSent = ready;
+let reinitializing = null;
+const inFlight = new Map();
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
 const log = (message) => process.stderr.write('[nimbalyst-mcp] ' + message + '\\n');
 
@@ -144,7 +171,7 @@ function readDescriptor() {
   return descriptor;
 }
 
-async function post(message) {
+async function post(message, signal) {
   const descriptor = readDescriptor();
   const headers = {
     Authorization: 'Bearer ' + descriptor.token,
@@ -157,6 +184,7 @@ async function post(message) {
     method: 'POST',
     headers,
     body: JSON.stringify(message),
+    signal,
   });
   const nextSessionId = response.headers.get('mcp-session-id');
   if (nextSessionId) mcpSessionId = nextSessionId;
@@ -180,43 +208,137 @@ async function post(message) {
   return { status: response.status, messages };
 }
 
-async function reinitialize() {
-  mcpSessionId = null;
-  const response = await post(initMessage);
-  if (response.status !== 200) throw new Error('reinitialize failed: HTTP ' + response.status);
-  await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
-}
-
-async function handle(message) {
-  if (message.method === 'initialize') {
-    initMessage = { ...message, id: '__proxy_init__' };
-    mcpSessionId = null;
-  }
-  let response = await post(message);
-  if (
-    (response.status === 401 || response.status === 404) &&
-    initMessage &&
-    message.method !== 'initialize'
-  ) {
-    await reinitialize();
-    response = await post(message);
-  }
+function assertOk(response) {
   if (response.status >= 400) {
     throw new Error('HTTP ' + response.status + ': ' + (response.text || '').slice(0, 300));
   }
+}
+
+function withInstructions(item) {
+  if (!instructionsPath || !item.result) return item;
+  const instructions = [readFileSync(instructionsPath, 'utf8').trim(), item.result.instructions]
+    .filter(Boolean)
+    .join('\\n\\n');
+  return { ...item, result: { ...item.result, instructions } };
+}
+
+async function initialize(message) {
+  initMessage = { ...message, id: '__proxy_init__' };
+  mcpSessionId = null;
+  const response = await post(message);
+  assertOk(response);
   for (const item of response.messages) {
-    if (
-      message.method === 'initialize' &&
-      item.id === message.id &&
-      item.result?.protocolVersion
-    ) {
-      protocolVersion = item.result.protocolVersion;
+    if (item.id !== message.id) {
+      send(item);
+      continue;
     }
-    send(item);
+    if (item.result?.protocolVersion) protocolVersion = item.result.protocolVersion;
+    send(withInstructions(item));
   }
 }
 
-let queue = Promise.resolve();
+function reinitialize() {
+  reinitializing ??= (async () => {
+    mcpSessionId = null;
+    const response = await post(initMessage);
+    if (response.status !== 200) throw new Error('reinitialize failed: HTTP ' + response.status);
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  })().finally(() => {
+    reinitializing = null;
+  });
+  return reinitializing;
+}
+
+async function cancelUpstream(requestId, reason) {
+  try {
+    await post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason } });
+  } catch (error) {
+    log('Could not cancel request ' + requestId + ': ' + error.message);
+  }
+}
+
+function abandon(requestId) {
+  const call = inFlight.get(requestId);
+  if (!call) return null;
+  inFlight.delete(requestId);
+  clearTimeout(call.releaseTimer);
+  return call;
+}
+
+async function release(requestId) {
+  const call = abandon(requestId);
+  if (!call) return;
+  send({ jsonrpc: '2.0', id: requestId, result: { content: [{ type: 'text', text: RELEASE_TEXT }] } });
+  await cancelUpstream(requestId, 'Cursor Agent stops waiting for tools after 60 seconds');
+  call.controller.abort();
+}
+
+async function forward(message) {
+  const isRequest = message.method !== undefined && message.id !== undefined;
+  const call = { controller: new AbortController(), releaseTimer: undefined };
+  if (isRequest) {
+    inFlight.set(message.id, call);
+    if (message.method === 'tools/call' && releasedTools.has(message.params?.name)) {
+      call.releaseTimer = setTimeout(() => void release(message.id), releaseAfterMs);
+    }
+  }
+  const isLive = () => !isRequest || inFlight.get(message.id) === call;
+  try {
+    let response = await post(message, call.controller.signal);
+    if ((response.status === 401 || response.status === 404) && initMessage) {
+      await reinitialize();
+      response = await post(message, call.controller.signal);
+    }
+    if (!isLive()) return;
+    assertOk(response);
+    for (const item of response.messages) send(item);
+  } catch (error) {
+    if (!isLive()) return;
+    log(error.message);
+    if (isRequest) send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message } });
+  } finally {
+    if (isRequest && isLive()) abandon(message.id);
+  }
+}
+
+async function cancel(message) {
+  const call = abandon(message.params?.requestId);
+  await forward(message);
+  call?.controller.abort();
+}
+
+function dispatch(message) {
+  if (message.method === 'initialize') {
+    ready = initialize(message).catch((error) => {
+      log(error.message);
+      send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message } });
+    });
+    notificationsSent = ready;
+    return;
+  }
+  if (message.method === 'notifications/cancelled') {
+    notificationsSent = notificationsSent.then(() => cancel(message));
+    return;
+  }
+  if (message.id === undefined) {
+    notificationsSent = notificationsSent.then(() => forward(message));
+    return;
+  }
+  // Requests run concurrently so a question waiting on the user never holds
+  // up the calls behind it; they only wait for earlier notifications.
+  void notificationsSent.then(() => forward(message));
+}
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const calls = [...inFlight.keys()].map((requestId) => [requestId, abandon(requestId)]);
+  await Promise.all(calls.map(([requestId]) => cancelUpstream(requestId, 'Cursor Agent exited')));
+  for (const [, call] of calls) call.controller.abort();
+  process.exit(0);
+}
+
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
@@ -226,24 +348,13 @@ process.stdin.on('data', (chunk) => {
     const line = input.slice(0, newline);
     input = input.slice(newline + 1);
     if (!line.trim()) continue;
-    let message;
     try {
-      message = JSON.parse(line);
+      dispatch(JSON.parse(line));
     } catch {
       log('Ignoring non-JSON input');
-      continue;
     }
-    queue = queue.then(() => handle(message)).catch((error) => {
-      log(error.message);
-      if (message.id !== undefined && message.method) {
-        send({
-          jsonrpc: '2.0',
-          id: message.id,
-          error: { code: -32000, message: error.message },
-        });
-      }
-    });
   }
 });
-process.stdin.on('end', () => queue.then(() => process.exit(0)));
+process.stdin.on('end', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());
 `;

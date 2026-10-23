@@ -14,7 +14,6 @@ import { DEFAULT_MODELS } from '../../modelConstants';
 import type { AIModel, AIProviderType } from '../types';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import type { FileChangeFidelity } from '../providerFileTracking';
-import { AISessionsRepository } from '../../../storage/repositories/AISessionsRepository';
 import {
   HeadlessCliAgentProvider,
   buildHeadlessChildEnvironment,
@@ -54,7 +53,6 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
   private static enhancedPathLoader: (() => string) | null = null;
   private static cursorPathLoader: (() => string | null) | null = null;
   private static mcpEndpointDescriptorPathLoader: (() => string) | null = null;
-  private readonly phaseFallbackAppliedFor = new Set<string>();
 
   constructor(deps?: { protocol?: CursorAgentProtocol }) {
     super(CursorAgentProvider.loaders());
@@ -82,25 +80,6 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
 
   protected getDefaultModelId(): string {
     return CursorAgentProvider.DEFAULT_MODEL;
-  }
-
-  protected async applyInitialSessionMetadata(sessionId?: string): Promise<void> {
-    if (!sessionId || this.phaseFallbackAppliedFor.has(sessionId)) return;
-    try {
-      const session = await AISessionsRepository.get(sessionId);
-      if (!session) return;
-      this.phaseFallbackAppliedFor.add(sessionId);
-      if (!(session.metadata as any)?.phase) {
-        const metadata = { phase: 'planning' };
-        await AISessionsRepository.updateMetadata(sessionId, { metadata });
-        this.emit('session:metadata-updated', { sessionId, metadata });
-      }
-    } catch (error) {
-      console.warn(
-        '[CURSOR-AGENT] Session phase fallback failed:',
-        (error as Error)?.message ?? error,
-      );
-    }
   }
 
   /**
