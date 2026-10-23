@@ -29,6 +29,7 @@ import { sessionListMetadata } from './sessionListMetadata';
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
 import { clearSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
+import { formatPromptTemplateSources, readPromptTemplateSessionMetadata } from '../../../shared/promptTemplates';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
 // Re-export for consumers that import from the store.
@@ -979,6 +980,14 @@ export const sessionUpdatedAtAtom = atomFamily((sessionId: string) =>
 
 export const sessionStatusAtom = atomFamily((sessionId: string) =>
   atom((get) => get(sessionStoreAtom(sessionId))?.metadata?.sessionStatus)
+);
+
+/** "Review prompt: project (shared) + global" for a session launched from a configurable prompt, else null. */
+export const sessionPromptTemplateSourceAtom = atomFamily((sessionId: string) =>
+  atom((get) => {
+    const source = readPromptTemplateSessionMetadata(get(sessionStoreAtom(sessionId))?.metadata);
+    return source ? formatPromptTemplateSources(source.id, source.sources) : null;
+  })
 );
 
 export const sessionCurrentTeammatesAtom = atomFamily((sessionId: string) =>
