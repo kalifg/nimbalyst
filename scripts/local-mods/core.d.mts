@@ -14,6 +14,8 @@ export function readQueue(
   installed: ModSelection
 ): Promise<ModQueue>;
 export function writeJson(path: string, value: unknown): Promise<void>;
+export function lockStatus(path: string): Promise<"free" | "held" | "stale">;
+export function acquireLock(path: string, id: string): Promise<void>;
 export interface BundleFs {
   access(path: string): Promise<void>;
   lstat(path: string): Promise<import("node:fs").Stats>;
