@@ -18,6 +18,7 @@ export interface SessionTreeProps {
   sessions: SessionMeta[];
   root?: SessionMeta;
   activeSessionId: string | null;
+  selectedSessionIds?: ReadonlySet<string>;
   projectPath?: string;
   onSessionSelect: (id: string, e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
   onSessionDelete?: (id: string) => void;
@@ -204,6 +205,7 @@ export function SessionTreeRow(props: SessionTreeRowHandlers & VisibleSessionTre
         isPinned={pinSession.isPinned}
         title={row.title || 'Untitled Session'}
         isActive={row.id === activeSessionId}
+        isSelected={props.selectedSessionIds?.has(row.id)}
         treeContext
         projectPath={props.projectPath || row.workspaceId}
         isWorkstream={hasChildren}

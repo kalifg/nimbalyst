@@ -3318,6 +3318,7 @@ const SessionHistoryComponent: React.FC = () => {
                     <SessionTreeRow
                       {...entry.row}
                       activeSessionId={activeSessionId}
+                      selectedSessionIds={selectedSessionIds}
                       projectPath={workspacePath}
                       onSessionSelect={handleSessionClick}
                       onSessionDelete={handleDeleteSession}
@@ -3378,6 +3379,7 @@ const SessionHistoryComponent: React.FC = () => {
                         worktreeData: worktreeCache.get(w.worktreeId),
                       }))}
                       activeSessionId={activeSessionId}
+                      selectedSessionIds={selectedSessionIds}
                       onSessionSelect={handleSessionClick}
                       worktreeCache={worktreeCache}
                       collapsedGroups={collapsedGroups}
@@ -3423,6 +3425,7 @@ const SessionHistoryComponent: React.FC = () => {
                       sessions={item.sessions}
                       sortBy={sortBy}
                       activeSessionId={activeSessionId}
+                      selectedSessionIds={selectedSessionIds}
                       onSessionSelect={handleSessionClick}
                       onChildSessionSelect={onChildSessionSelect}
                       onSessionDelete={handleDeleteSession}
@@ -3464,6 +3467,7 @@ const SessionHistoryComponent: React.FC = () => {
                       sessions={item.sessions}
                       sortBy={sortBy}
                       activeSessionId={activeSessionId}
+                      selectedSessionIds={selectedSessionIds}
                       onSessionSelect={handleSessionClick}
                       onChildSessionSelect={onChildSessionSelect}
                       onSessionDelete={handleDeleteSession}
@@ -3499,6 +3503,7 @@ const SessionHistoryComponent: React.FC = () => {
                       onToggle={() => handleToggleGroup(`super-loop:${item.loop.id}`)}
                       onMultiSelect={() => handleGroupMultiSelect(`superloop:${item.loop.id}`)}
                       activeSessionId={activeSessionId}
+                      selectedSessionIds={selectedSessionIds}
                       onSessionSelect={handleSessionClick}
                       onArchive={() => handleSuperLoopArchive(item.loop)}
                       onRename={(newName) => handleSuperLoopRename(item.loop.id, newName)}
