@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Document sync skips git worktrees nested inside a project, such as `.claude/worktrees`, since they are copies of files the project already syncs
 
 ### Fixed
+- AI review sessions stay linked to their PR after navigation and offer a button to return to it.
 <!-- Bug fixes go here -->
 - Cursor Agent shows how full the context window is when the model name states its size.
 - Creating a session from iPhone or iPad no longer fails with "The desktop did not confirm session creation" when the computer uses the SQLite database; the desktop sent the session's naming flag as a number, and the phone skipped the session as unreadable
