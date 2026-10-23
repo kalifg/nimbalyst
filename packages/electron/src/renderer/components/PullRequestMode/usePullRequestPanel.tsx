@@ -170,8 +170,10 @@ export function usePullRequestPanel({
       initialDraft: draft.text,
       metadata: {
         [PROMPT_TEMPLATE_SESSION_METADATA_KEY]: { id: 'pr-review', sources: draft.sources },
+        linkedPullRequests: [{ remote: remote.toLowerCase(), number: selectedPr.number }],
       },
       launchSource: 'pull_request_panel',
+      selectSession: false,
     });
     if (!sessionId) return;
     linkSessionToPrTrackers(sessionId, selectedPr.number);
