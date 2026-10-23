@@ -165,13 +165,13 @@ describe('classifyPrunableRawMessage', () => {
   it('prunes item/started only for item types that emit no descriptor', () => {
     const started = (type: string) => json({ method: 'item/started', params: { item: { type, id: 'i' } } });
 
-    for (const type of ['reasoning', 'commandExecution', 'agentMessage', 'fileChange', 'userMessage']) {
+    for (const type of ['commandExecution', 'agentMessage', 'fileChange', 'userMessage']) {
       expect(classifyPrunableRawMessage(started(type), 'openai-codex')).toBe('codexItemStartedNonRendering');
     }
     // These render a widget at START time -- an MCP prompt blocks on the user and
     // item/completed does not fire until they click through. Pruning them would
     // strand the transcript on "Thinking...".
-    for (const type of ['mcpToolCall', 'collabAgentToolCall', 'webSearch']) {
+    for (const type of ['reasoning', 'mcpToolCall', 'collabAgentToolCall', 'webSearch']) {
       expect(classifyPrunableRawMessage(started(type), 'openai-codex')).toBeNull();
     }
   });
@@ -184,6 +184,7 @@ describe('classifyPrunableRawMessage', () => {
       [json({ type: 'assistant', message: { content: [{ type: 'text', text: 'hello' }] } }), 'claude-code'],
       [json({ type: 'user', message: { content: [{ type: 'tool_result', content: 'out' }] } }), 'claude-code'],
       [json({ method: 'item/completed', params: { item: { type: 'reasoning' } } }), 'openai-codex'],
+      [json({ method: 'item/reasoning/summaryTextDelta', params: { itemId: 'reason', delta: 'Checking.' } }), 'openai-codex'],
       // System frames kept on purpose for forensics.
       [json({ type: 'system', subtype: 'init', tools: [] }), 'claude-code'],
       [json({ type: 'system', subtype: 'compact_boundary' }), 'claude-code'],

@@ -11,7 +11,7 @@
  */
 
 import type { RawMessage } from '../TranscriptTransformer';
-import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType } from '../types';
+import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType, ThinkingStreamUpdate } from '../types';
 
 // ---------------------------------------------------------------------------
 // Parse context (provided by the transformer to parsers)
@@ -76,6 +76,7 @@ export interface AssistantMessageDescriptor {
    * (#1801). Renderers show it as visible text, not collapsed.
    */
   progressUpdate?: boolean;
+  thinkingStream?: ThinkingStreamUpdate;
   /** Signature accompanying the thinking block, when present. */
   thinkingSignature?: string;
   /** Per-turn model id (e.g. "claude-opus-4-7"). New in Claude Code 2.1.x. */

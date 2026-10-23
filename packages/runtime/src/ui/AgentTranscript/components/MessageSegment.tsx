@@ -156,10 +156,11 @@ export const MessageSegment = React.memo(function MessageSegment({
   const renderThinking = () => {
     if (isUser) return null;
     const { thinking, progressUpdate } = message as TranscriptViewMessage;
-    if (!thinking || !thinking.trim()) return null;
+    if (typeof thinking !== 'string') return null;
     // An API progress update is the only trace of text the model wrote for
     // the user between tool calls (#1801), so it is shown, never collapsed.
     if (progressUpdate) {
+      if (!thinking.trim()) return null;
       return (
         <div className="rich-transcript-progress-update text-sm italic text-[var(--nim-text-muted)] whitespace-pre-wrap select-text">
           {thinking.trim()}
@@ -169,12 +170,14 @@ export const MessageSegment = React.memo(function MessageSegment({
     if (!showThinking) return null;
     return (
       <details className="rich-transcript-thinking rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)]">
-        <summary className="flex items-center gap-1.5 px-2 py-1 text-xs text-[var(--nim-text-muted)] cursor-pointer select-none">
-          <MaterialSymbol icon="psychology" size={14} />
-          <span>Thinking</span>
+        <summary className="px-2 py-1 text-xs text-[var(--nim-text-muted)] cursor-pointer select-none">
+          <span className="inline-flex items-center gap-1.5 align-middle">
+            <MaterialSymbol icon="psychology" size={14} />
+            <span>Thinking</span>
+          </span>
         </summary>
         <div className="px-2 pb-2 pt-1 text-xs text-[var(--nim-text-muted)] whitespace-pre-wrap">
-          {thinking}
+          {thinking.trim() || 'No reasoning summary received yet.'}
         </div>
       </details>
     );

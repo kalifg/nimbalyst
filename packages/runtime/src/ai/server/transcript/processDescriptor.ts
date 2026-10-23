@@ -85,6 +85,7 @@ export async function processDescriptor(
         createdAt: desc.createdAt,
         thinking: desc.thinking,
         progressUpdate: desc.progressUpdate,
+        thinkingStream: desc.thinkingStream,
         thinkingSignature: desc.thinkingSignature,
         model: desc.model,
       });

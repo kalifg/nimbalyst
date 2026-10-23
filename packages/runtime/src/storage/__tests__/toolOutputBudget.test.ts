@@ -130,12 +130,13 @@ describe('codex app-server storage rules', () => {
   });
 
   it('drops item/started only for types that render nothing', () => {
-    for (const type of ['reasoning', 'agentMessage', 'commandExecution', 'fileChange']) {
+    for (const type of ['agentMessage', 'commandExecution', 'fileChange']) {
       expect(isNonRenderingAppServerItemStarted(type)).toBe(true);
     }
   });
 
   it('keeps item/started for tool items that render a widget before completing', () => {
+    expect(isNonRenderingAppServerItemStarted('reasoning')).toBe(false);
     // Regression guard: mcpToolCall and collabAgentToolCall render their widget
     // off tool_call_started, and item/completed does not fire until after the
     // user clicks through. Dropping these strands durable prompts (commit

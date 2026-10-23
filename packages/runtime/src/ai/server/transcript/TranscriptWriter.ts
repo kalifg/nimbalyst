@@ -11,6 +11,7 @@ import type {
   TranscriptEventType,
   UserMessagePayload,
   AssistantMessagePayload,
+  ThinkingStreamUpdate,
   SystemMessagePayload,
   ToolCallPayload,
   ToolProgressPayload,
@@ -84,11 +85,38 @@ export class TranscriptWriter {
       createdAt?: Date;
       thinking?: string;
       progressUpdate?: boolean;
+      thinkingStream?: ThinkingStreamUpdate;
       thinkingSignature?: string;
       model?: string;
     },
   ): Promise<TranscriptEvent> {
     const mode = options?.mode ?? 'agent';
+    if (options?.thinkingStream) {
+      const { id, summaryIndex } = options.thinkingStream;
+      // Reuse the indexed provider correlation column for this assistant
+      // block, with a separate namespace from tool calls. This survives batch
+      // boundaries and keeps the disclosure's canonical ID stable.
+      const existing = await this.store.findByProviderToolCallId(id, sessionId);
+      const previous = existing?.payload as unknown as AssistantMessagePayload | undefined;
+      let thinking = options.thinking || previous?.thinking || '';
+      let thinkingParts: Record<string, string> | undefined;
+      if (summaryIndex !== undefined) {
+        thinkingParts = { ...previous?.thinkingParts };
+        thinkingParts[summaryIndex] = (thinkingParts[summaryIndex] ?? '') + (options.thinking ?? '');
+        thinking = Object.entries(thinkingParts)
+          .sort(([a], [b]) => Number(a) - Number(b))
+          .map(([, part]) => part).join('\n\n');
+      }
+      const payload = { mode, thinking, ...(thinkingParts ? { thinkingParts } : {}) };
+      if (existing) {
+        await this.store.updateEventPayload(existing.id, payload);
+        return { ...existing, payload };
+      }
+      return this.insertEvent(sessionId, {
+        eventType: 'assistant_message', searchableText: '', searchable: false,
+        payload, providerToolCallId: id, createdAt: options.createdAt,
+      });
+    }
     const hasExtras =
       options?.thinking !== undefined ||
       options?.thinkingSignature !== undefined ||
@@ -107,6 +135,7 @@ export class TranscriptWriter {
     if (
       last &&
       last.eventType === 'assistant_message' &&
+      !last.hasThinking &&
       last.subagentId === null &&
       last.mode === mode
     ) {
@@ -452,6 +481,7 @@ export class TranscriptWriter {
       eventType: event.eventType,
       searchableText: event.searchableText,
       mode: (event.payload as { mode?: 'agent' | 'planning' })?.mode,
+      hasThinking: event.payload.thinking !== undefined,
       subagentId: event.subagentId,
     });
 
@@ -471,6 +501,7 @@ export class TranscriptWriter {
           eventType: event.eventType,
           searchableText: event.searchableText,
           mode: (event.payload as { mode?: 'agent' | 'planning' })?.mode,
+          hasThinking: event.payload.thinking !== undefined,
           subagentId: event.subagentId,
         }
       : null;
@@ -502,5 +533,6 @@ interface LastEventState {
   eventType: TranscriptEventType;
   searchableText: string | null;
   mode: 'agent' | 'planning' | 'auto' | undefined;
+  hasThinking: boolean;
   subagentId: string | null;
 }

@@ -217,6 +217,12 @@ export class OpenAICodexProvider extends BaseAgentProvider {
     { turnId: string | null; seenKeys: Set<string> }
   >();
 
+  /** Batch rapid live summary tokens across a 200ms window. */
+  private readonly reasoningSummaries = new Map<string, {
+    timer: ReturnType<typeof setTimeout>;
+    pending: Map<string, Record<string, unknown> & { delta: string }>;
+  }>();
+
   /**
    * In-memory cache of live `ProtocolSession` objects, keyed by Nimbalyst
    * session id. This is the lifecycle the codex app-server protocol is designed
@@ -1443,6 +1449,10 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         this.evictLiveProtocolSession(sessionId);
       }
     } finally {
+      if (sessionId) {
+        this.flushReasoningSummaries(sessionId);
+        await this.flushPendingWrites();
+      }
       if (this.abortController === abortController) {
         this.abortController = null;
       }
@@ -2308,6 +2318,13 @@ export class OpenAICodexProvider extends BaseAgentProvider {
       const method = (event.metadata as { method?: string }).method;
       const params = (event.metadata as { params?: unknown }).params;
       if (!method) return;
+      if (method === 'item/reasoning/summaryTextDelta') {
+        this.bufferReasoningSummary(sessionId, params);
+        return;
+      }
+      // Keep the raw log ordered, including trailing tokens on completion,
+      // failure, or a tool notification that follows the reasoning block.
+      this.flushReasoningSummaries(sessionId);
       if (!this.shouldPersistAppServerNotification(sessionId, method, params)) {
         return;
       }
@@ -2442,6 +2459,43 @@ export class OpenAICodexProvider extends BaseAgentProvider {
 
     state.seenKeys.add(notificationKey);
     return true;
+  }
+
+  private bufferReasoningSummary(sessionId: string, params: unknown): void {
+    const p = params as Record<string, unknown> | undefined;
+    if (!p || typeof p.itemId !== 'string' || typeof p.delta !== 'string' || !p.delta) return;
+    const index = p.summaryIndex ?? 0;
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return;
+    const state = this.reasoningSummaries.get(sessionId);
+    const key = JSON.stringify([p.threadId, p.turnId, p.itemId, index]);
+    if (state) {
+      const pending = state.pending.get(key);
+      if (pending) pending.delta += p.delta;
+      else state.pending.set(key, { ...p, delta: p.delta });
+      return;
+    }
+    // The first token makes the disclosure useful promptly; following tokens
+    // share the next batch rather than blocking the provider on every write.
+    this.logReasoningSummary(sessionId, p);
+    this.reasoningSummaries.set(sessionId, {
+      pending: new Map(),
+      timer: setTimeout(() => this.flushReasoningSummaries(sessionId), 200),
+    });
+  }
+
+  private flushReasoningSummaries(sessionId: string): void {
+    const state = this.reasoningSummaries.get(sessionId);
+    if (!state) return;
+    clearTimeout(state.timer);
+    this.reasoningSummaries.delete(sessionId);
+    for (const params of state.pending.values()) this.logReasoningSummary(sessionId, params);
+  }
+
+  private logReasoningSummary(sessionId: string, params: Record<string, unknown>): void {
+    const method = 'item/reasoning/summaryTextDelta';
+    this.logAgentMessageNonBlocking(sessionId, this.getProviderName(), 'output',
+      JSON.stringify({ method, params }),
+      { eventType: method, codexProvider: true, transport: 'app-server' }, false, undefined, false);
   }
 
   private buildAppServerNotificationKey(method: string, params: unknown): string | null {

@@ -21,8 +21,8 @@
  *
  * Everything below is derived from the READ path, which is what makes it safe
  * to delete against. `ClaudeCodeRawParser` handles exactly one system subtype
- * (`permission_denied`); `CodexAppServerRawParser` ignores the delta methods
- * entirely. If you add a branch to either parser, remove the corresponding
+ * (`permission_denied`); `CodexAppServerRawParser` ignores the superseded
+ * text/output deltas. If you add a branch to either parser, remove the corresponding
  * entry here in the same commit -- a frame that renders must never appear in
  * this file.
  *

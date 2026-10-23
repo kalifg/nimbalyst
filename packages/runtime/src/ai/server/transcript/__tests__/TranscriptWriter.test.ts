@@ -61,6 +61,30 @@ describe('TranscriptWriter', () => {
   });
 
   describe('appendAssistantMessage', () => {
+    it('assembles indexed thinking paragraphs across batches without losing repeated tokens or merging reply text', async () => {
+      const id = 'codex-reasoning|turn-1|item-1';
+      const delta = async (summaryIndex: number, thinking: string) => {
+        writer = new TranscriptWriter(store, 'openai-codex');
+        return writer.appendAssistantMessage('session-1', '', { thinking, thinkingStream: { id, summaryIndex } });
+      };
+      const first = await delta(1, 'Second.');
+      await delta(0, 'ha');
+      const repeated = await delta(0, 'ha');
+      expect(repeated.id).toBe(first.id);
+      expect(repeated.payload.thinking).toBe('haha\n\nSecond.');
+      const reply = await writer.appendAssistantMessage('session-1', 'Reply.');
+      expect(reply.id).not.toBe(first.id);
+      // Empty final snapshots (including an interrupted stream) retain text.
+      const completed = await writer.appendAssistantMessage('session-1', '', { thinking: '', thinkingStream: { id } });
+      expect(completed.payload.thinking).toBe('haha\n\nSecond.');
+      expect(completed.payload.thinkingParts).toBeUndefined();
+      const nextTurn = await writer.appendAssistantMessage('session-1', '', {
+        thinking: 'New turn.', thinkingStream: { id: 'codex-reasoning|turn-2|item-1' },
+      });
+      expect(nextTurn.id).not.toBe(first.id);
+      expect(await store.getSessionEvents('session-1')).toHaveLength(3);
+    });
+
     it('sets searchable=true', async () => {
       const event = await writer.appendAssistantMessage('session-1', 'Here is my response');
 
