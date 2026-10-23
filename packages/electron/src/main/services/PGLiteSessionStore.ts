@@ -75,7 +75,7 @@ const normalizeJsonObject = parseJsonObjectColumn;
  */
 const SESSION_LIST_METADATA_KEYS = [
   'hasUnread', 'hasPendingPrompt', 'externalSource', 'externalLastActivityAt',
-  'phase', 'tags', 'linkedTrackerItemIds', 'tokenUsage',
+  'phase', 'tags', 'linkedTrackerItemIds', 'linkedPullRequests', 'tokenUsage',
 ] as const;
 function sessionListMetadataSql(): string {
   return `${buildMetadataProjectionSql('s.metadata', SESSION_LIST_METADATA_KEYS, [`'nestedHasUnread', s.metadata->'metadata'->'hasUnread'`])} AS metadata`;
@@ -949,6 +949,7 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
           tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
           // Linked tracker item IDs from metadata JSONB
           linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
+          linkedPullRequests: Array.isArray(metadata.linkedPullRequests) ? metadata.linkedPullRequests : undefined,
           contextUsage: readSessionContextUsage(metadata.tokenUsage),
         } satisfies SessionMeta & { hasPendingInteractivePrompt?: boolean; phase?: string; tags?: string[]; linkedTrackerItemIds?: string[] };
       });

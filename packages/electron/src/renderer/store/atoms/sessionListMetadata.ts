@@ -35,6 +35,7 @@ export function sessionListMetadata(
       linkedTrackerItemIds: s.linkedTrackerItemIds,
     }),
     ...(s.contextUsage && { contextUsage: s.contextUsage }),
+    ...(s.linkedPullRequests && { linkedPullRequests: s.linkedPullRequests }),
     ...(s.agentRole && { agentRole: s.agentRole }),
     ...(s.createdBySessionId !== undefined && {
       createdBySessionId: s.createdBySessionId,

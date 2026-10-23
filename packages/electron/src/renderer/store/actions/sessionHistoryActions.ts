@@ -420,6 +420,8 @@ export const createNewSessionActionAtom = atom(
           worktreeId: null,
           childCount: 0,
           uncommittedCount: 0,
+          linkedPullRequests: Array.isArray(options.metadata?.linkedPullRequests)
+            ? options.metadata.linkedPullRequests : undefined,
         });
 
         if (options.initialDraft) {

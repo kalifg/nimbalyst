@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import React from 'react';
+import { Provider } from 'jotai';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { usePrTrackerContext } from '../usePrTrackerContext';
@@ -45,4 +47,29 @@ it('never exposes the previous PR worktree session while the new lookup is pendi
   expect(renders.every(sessions => sessions.length === 0)).toBe(true);
   await act(async () => { resolveLookup([]); });
   expect(view.result.current.sessions).toEqual([]);
+});
+
+
+it('restores a directly linked review session after selecting another PR, without a tracker or worktree', async () => {
+  const { store } = await import('@nimbalyst/runtime/store');
+  const { sessionRegistryAtom } = await import('../../../store/atoms/sessions');
+  const { sessionListMetadata } = await import('../../../store/atoms/sessionListMetadata');
+  const review = sessionListMetadata({
+    id: 'review', createdAt: 1, updatedAt: 2,
+    linkedPullRequests: [{ remote: 'Owner/Repo', number: 1 }],
+  }, '/workspace');
+  const otherWorkspace = { ...review, id: 'other-workspace', workspaceId: '/other' };
+  store.set(sessionRegistryAtom, new Map([[review.id, review], [otherWorkspace.id, otherWorkspace]]));
+  vi.stubGlobal('electronAPI', { invoke: vi.fn().mockResolvedValue([]) });
+  const view = renderHook(({ number }) => usePrTrackerContext('/workspace', 'owner/repo', number), {
+    initialProps: { number: 1 },
+    wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+  });
+  await act(async () => {});
+  expect(view.result.current.sessions.map(s => s.id)).toEqual(['review']);
+  view.rerender({ number: 2 });
+  expect(view.result.current.sessions).toEqual([]);
+  view.rerender({ number: 1 });
+  expect(view.result.current.sessions.map(s => s.id)).toEqual(['review']);
+  await act(async () => {});
 });

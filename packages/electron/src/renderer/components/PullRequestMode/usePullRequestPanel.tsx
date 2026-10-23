@@ -167,6 +167,8 @@ export function usePullRequestPanel({
     const sessionId = await dispatchCreateNewSession({
       initialDraft: buildReviewContributionDraft(remote, selectedPr.number),
       launchSource: 'pull_request_panel',
+      selectSession: false,
+      metadata: { linkedPullRequests: [{ remote: remote.toLowerCase(), number: selectedPr.number }] },
     });
     if (!sessionId) return;
     linkSessionToPrTrackers(sessionId, selectedPr.number);

@@ -623,6 +623,7 @@ export async function registerSessionHandlers() {
                     phase: metadata.phase || undefined,
                     tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
                     linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
+                    linkedPullRequests: Array.isArray(metadata.linkedPullRequests) ? metadata.linkedPullRequests : undefined,
                 };
             });
 

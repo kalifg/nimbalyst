@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- AI review sessions stay linked to their PR after navigation and offer a button to return to it.
 
 ### Removed
 <!-- Removed features go here -->

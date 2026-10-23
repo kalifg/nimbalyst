@@ -2583,6 +2583,7 @@ const SessionHistoryComponent: React.FC = () => {
                 ...(c.phase && { phase: c.phase }),
                 ...(c.tags && { tags: c.tags }),
                 ...(c.linkedTrackerItemIds && { linkedTrackerItemIds: c.linkedTrackerItemIds }),
+                ...(c.linkedPullRequests && { linkedPullRequests: c.linkedPullRequests }),
               }));
 
               workstreamChildrenFetchedForRef.current.set(`${session.id}|${showArchived}`, session.descendantCount ?? session.childCount ?? 0);

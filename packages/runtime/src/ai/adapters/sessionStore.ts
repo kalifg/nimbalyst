@@ -51,6 +51,8 @@ export interface SessionMeta {
   tags?: string[];
   // Linked tracker item IDs (from metadata JSONB)
   linkedTrackerItemIds?: string[];
+  /** Direct PR links, independent of tracker items or worktrees. */
+  linkedPullRequests?: Array<{ remote: string; number: number }>;
   /** Last persisted context-window fill (metadata.tokenUsage.currentContext). */
   contextUsage?: SessionContextUsage;
   // Branch tracking - SEPARATE from hierarchical parentSessionId

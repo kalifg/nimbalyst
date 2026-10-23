@@ -452,12 +452,14 @@ describe('PGLiteSessionStore JSON-column read normalization', () => {
     expect(findById('missing-field').hasPendingInteractivePrompt).toBe(false);
   });
 
-  it('list() returns metadata-derived fields (tags, phase, hasUnread) from JSON-string metadata', async () => {
+  it.each([false, true])('list() returns metadata fields with string metadata: %s', async (asString) => {
+    const metadata = { tags: ['bug-fix', 'sqlite'], phase: 'validating', hasUnread: true,
+      linkedPullRequests: [{ remote: 'owner/repo', number: 42 }] };
     const db = {
       query: vi.fn(async () => ({
         rows: [{
           ...makeRow({
-            metadata: '{"tags":["bug-fix","sqlite"],"phase":"validating","hasUnread":true}',
+            metadata: asString ? JSON.stringify(metadata) : metadata,
           }),
           child_count: 0,
           effective_updated_at: new Date(0),
@@ -467,6 +469,7 @@ describe('PGLiteSessionStore JSON-column read normalization', () => {
     const store = createPGLiteSessionStore(db as any);
     const list = await store.list('/ws');
     expect(list[0]?.tags).toEqual(['bug-fix', 'sqlite']);
+    expect(list[0]?.linkedPullRequests).toEqual(metadata.linkedPullRequests);
     expect(list[0]?.phase).toBe('validating');
     expect(list[0]?.hasUnread).toBe(true);
   });

@@ -2,7 +2,7 @@
  * PR ↔ tracker ↔ session context for the PR view.
  *
  * Resolves, for one PR (or a whole remote), the tracker items referencing it
- * and the sessions attached to those items or to the PR's worktree. All
+ * and the sessions attached directly, through those items, or through the PR's worktree. All
  * tracker/session resolution is reference-based — no tracker type name is
  * privileged (see prReferences.ts).
  */
@@ -24,7 +24,7 @@ export interface PrTrackerContext {
   items: TrackerRecord[];
   /** The primary (most recently updated) referencing item, for badges. */
   primary: TrackerRecord | null;
-  /** Sessions linked to any referencing item or to the PR's worktree. */
+  /** Sessions linked directly, through referencing items, or through the PR's worktree. */
   sessions: SessionMeta[];
 }
 
@@ -71,13 +71,21 @@ export function usePrTrackerContext(
         byId.set(session.id, session);
       }
     }
+    if (remote && prNumber) {
+      sessionRegistry.forEach((session) => {
+        if (session.workspaceId !== workspacePath) return;
+        if (session.linkedPullRequests?.some(
+          (ref) => ref.remote.toLowerCase() === remote.toLowerCase() && ref.number === prNumber,
+        )) byId.set(session.id, session);
+      });
+    }
     if (worktreeId) {
       sessionRegistry.forEach((session) => {
         if (session.worktreeId === worktreeId) byId.set(session.id, session);
       });
     }
     return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [items, sessionRegistry, worktreeId]);
+  }, [items, sessionRegistry, worktreeId, remote, prNumber, workspacePath]);
 
   return { items, primary: items[0] ?? null, sessions };
 }

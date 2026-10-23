@@ -16,6 +16,7 @@
  * Clicking a file in any session's sidebar opens it in the workstream editor tabs.
  */
 
+import { SessionPullRequestLinks } from './SessionPullRequestLinks';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useImperativeHandle, type KeyboardEvent } from 'react';
 import { getWorktreeNameFromPath } from '../../utils/pathUtils';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
@@ -718,6 +719,7 @@ const WorkstreamHeader: React.FC<{
                 {worktreeChipName}
               </span>
             )}
+            <SessionPullRequestLinks sessionId={activeSessionId ?? workstreamId} />
             <WorkstreamHeaderTagsRow workstreamId={workstreamId} />
           </div>
         </div>
