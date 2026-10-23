@@ -76,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In Claude Agent sessions on Opus 5.5 and Fable 5, the short summary the model returns in place of text written between tool calls now shows as a visible line in the transcript instead of inside a collapsed Thinking box; the full original text is not returned by the API and still can't be shown
 - The background scan for Claude Code and Codex session files now waits before retrying a file that failed to import, starting at 1 minute and growing to 30, instead of retrying it on every pass; a file that changes on disk is still retried right away
 - Commit proposals for another worktree keep their approval buttons when auto-approve is enabled, instead of incorrectly showing "Changes Committed".
+- Pull request lists now load reliably across projects sharing a repository, retain cached results during refresh, and show session navigation links for imported pull requests
 - Files deleted from a synced project, including a whole deleted folder or files deleted while Nimbalyst was closed, are now removed from document sync instead of being written back to disk on the next sync; a file edited on another device since is still restored
 - Locally maintained macOS builds no longer download or install official releases; Check for Updates explains that external build automation keeps them current.
 - The local slow-query log is now capped at 2,000 rows instead of growing past its limit

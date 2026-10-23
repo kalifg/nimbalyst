@@ -57,6 +57,32 @@ describe('parsePrUrl', () => {
 });
 
 describe('getRecordPrReferences', () => {
+  it('recognizes an imported PR origin so linked sessions can navigate back to the PR', () => {
+    const record = dbRowToRecord({
+      id: 'imported-pr',
+      type: 'task',
+      workspace: '/chess-dev',
+      data: {
+        title: 'Schema pin review',
+        origin: {
+          kind: 'external',
+          external: {
+            providerId: 'github-issues',
+            externalId: 'ChessCom/chess#135619',
+            url: 'https://github.com/ChessCom/chess/pull/135619',
+          },
+        },
+      },
+    });
+    expect(getRecordPrReferences(record)).toEqual([{ remote: 'chesscom/chess', number: 135619 }]);
+    record.fields.prUrl = 'https://github.com/ChessCom/chess/pull/135619';
+    expect(getRecordPrReferences(record)).toHaveLength(1);
+    record.fields = {};
+    if (record.system.origin?.kind !== 'external') throw new Error('Expected imported origin');
+    record.system.origin.external.url = 'https://github.com/ChessCom/chess/issues/135619';
+    expect(getRecordPrReferences(record)).toEqual([]);
+  });
+
   it('finds a url field stored as a {url, label} object', () => {
     const record = makeRecord({
       prUrl: { url: 'https://github.com/nimbalyst/nimbalyst/pull/712', label: '#712' },

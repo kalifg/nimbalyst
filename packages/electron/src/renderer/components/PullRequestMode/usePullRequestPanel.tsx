@@ -1,7 +1,7 @@
 /**
  * usePullRequestPanel — everything the GitHub panel needs to show the pull
  * request list: the PR poll lifecycle (start/stop + foreground focus +
- * immediate poll on enter), navigate-to-PR resolution, filter toggles, the
+ * scheduled refresh), navigate-to-PR resolution, filter toggles, the
  * per-PR tracker/session context, and the review-session and worktree actions.
  *
  * Returns the panel slots; layout geometry and the chat rail belong to
@@ -91,14 +91,13 @@ export function usePullRequestPanel({
     }
   }, [navigateRequest, prList, remote, workspacePath, setLayout, setNavigateRequest]);
 
-  // Drive the scheduler's foreground set + trigger an immediate poll on enter.
+  // The visible list fetches on enter with its own filters. Starting an
+  // all-open-PR + issue poll here duplicates that work (especially expensive
+  // when the user only wants PRs awaiting their review).
   useEffect(() => {
     if (!remote) return;
     const service = getPullRequestService();
     service.setFocus(workspacePath, isActive);
-    if (isActive) {
-      void service.pollNow(workspacePath);
-    }
     return () => {
       service.setFocus(workspacePath, false);
     };

@@ -11,6 +11,7 @@
  */
 
 import { spawn } from 'child_process';
+import { createHash } from 'node:crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
@@ -59,6 +60,8 @@ const DEFAULT_CACHE_DETAIL_SECONDS = 30;
 /** Page size for paginated REST fetches (`per_page=N`) and GraphQL `first:N`. */
 const API_PAGE_SIZE = 100;
 const PULL_REQUEST_ACTIVITY_BATCH_SIZE = 50;
+const PULL_REQUEST_ACTIVITY_CONCURRENCY = 3;
+const PULL_REQUEST_DETAIL_CONCURRENCY = 5;
 
 /**
  * GraphQL query for a PR's inline review threads. Extracted and exported so the
@@ -155,6 +158,10 @@ export interface ListFilters {
   createdByMe?: boolean;
   withConflicts?: boolean;
   search?: string;
+  /** Read available rows without waiting for GitHub. */
+  cacheOnly?: boolean;
+  /** Reuse a recently completed poll instead of issuing another request. */
+  preferCached?: boolean;
 }
 
 export interface TimelineEntry {
@@ -426,7 +433,7 @@ function mapPullToRow(
   const labels = (payload.labels ?? []).map((l) => l.name);
   const now = Date.now();
   return {
-    id: `pr_${remote.replace('/', '_')}_${payload.number}`,
+    id: makePrId(workspaceId, remote, payload.number),
     workspaceId,
     remote,
     number: payload.number,
@@ -494,8 +501,8 @@ function mapCommitToRow(prId: string, payload: GhCommitPayload): PullRequestComm
   };
 }
 
-function makePrId(remote: Remote, number: number): string {
-  return `pr_${remote.replace('/', '_')}_${number}`;
+function makePrId(workspaceId: string, remote: Remote, number: number): string {
+  return `pr_${createHash('sha256').update(JSON.stringify([workspaceId, remote, number])).digest('hex')}`;
 }
 
 // Cap per-commit stat fetches so a giant PR doesn't spawn hundreds of `gh`
@@ -571,6 +578,10 @@ export type GhAccountResolver = (workspaceId: string) => string | undefined;
 
 export class GhApiService {
   private readonly issueApi: GhIssueApi | null;
+  private readonly pendingLists = new Map<string, Promise<PullRequestRow[]>>();
+  private readonly completedLists = new Map<string, {
+    rows: PullRequestRow[]; at: number; workspaceId: string; remote: string;
+  }>();
 
   constructor(
     private readonly store: PullRequestsStore,
@@ -702,8 +713,11 @@ export class GhApiService {
     const name = remote.slice(separator + 1);
     const activityByNumber = new Map<number, number>();
 
+    const batches: number[][] = [];
     for (let offset = 0; offset < numbers.length; offset += PULL_REQUEST_ACTIVITY_BATCH_SIZE) {
-      const batch = numbers.slice(offset, offset + PULL_REQUEST_ACTIVITY_BATCH_SIZE);
+      batches.push(numbers.slice(offset, offset + PULL_REQUEST_ACTIVITY_BATCH_SIZE));
+    }
+    await mapWithConcurrency(batches, PULL_REQUEST_ACTIVITY_CONCURRENCY, async (batch) => {
       const args = [
         'api',
         'graphql',
@@ -736,7 +750,7 @@ export class GhApiService {
         if (!payload) continue;
         activityByNumber.set(payload.number, derivePullRequestActivityAt(payload));
       }
-    }
+    });
 
     return activityByNumber;
   }
@@ -745,6 +759,52 @@ export class GhApiService {
     workspaceId: string,
     remote: Remote,
     filters: ListFilters = {},
+  ): Promise<PullRequestRow[]> {
+    const key = JSON.stringify([
+      workspaceId, remote, this.accountResolver?.(workspaceId) ?? null,
+      filters.state ?? 'open', Boolean(filters.awaitingMyReview),
+      Boolean(filters.createdByMe), Boolean(filters.withConflicts), filters.search ?? '',
+    ]);
+    const cached = this.completedLists.get(key);
+    if (cached && (filters.cacheOnly || (filters.preferCached && Date.now() - cached.at < DEFAULT_CACHE_LIST_SECONDS * 1000))) {
+      return cached.rows;
+    }
+    if (filters.cacheOnly) {
+      // Search membership (including team review requests) cannot safely be
+      // inferred from requested_reviewers on the general PR list.
+      if (filters.awaitingMyReview) return [];
+      const rows = await this.store.list(workspaceId, { remote, state: filters.state ?? 'open' });
+      return this.filterPullRequests(rows, filters);
+    }
+    const pending = this.pendingLists.get(key);
+    if (pending) return pending;
+    const request = this.fetchPullRequests(workspaceId, remote, filters);
+    this.pendingLists.set(key, request);
+    try {
+      const rows = await request;
+      const now = Date.now();
+      for (const [entryKey, value] of this.completedLists) {
+        if (now - value.at >= DEFAULT_CACHE_LIST_SECONDS * 1000) this.completedLists.delete(entryKey);
+      }
+      this.completedLists.set(key, { rows, at: now, workspaceId, remote });
+      return rows;
+    } finally {
+      this.pendingLists.delete(key);
+    }
+  }
+
+  private filterPullRequests(rows: PullRequestRow[], filters: ListFilters): PullRequestRow[] {
+    const needle = filters.search?.toLowerCase();
+    return rows.filter(row =>
+      (!filters.withConflicts || row.mergeable === 'conflicting') &&
+      (!needle || row.title.toLowerCase().includes(needle) || String(row.number).includes(needle)),
+    );
+  }
+
+  private async fetchPullRequests(
+    workspaceId: string,
+    remote: Remote,
+    filters: ListFilters,
   ): Promise<PullRequestRow[]> {
     const state = filters.state ?? 'open';
 
@@ -758,17 +818,16 @@ export class GhApiService {
           paginate: true,
         }),
       workspaceId,);
-      const search = JSON.parse(stdout.trim()) as { items?: Array<{ number: number }> };
-      const numbers = (search.items ?? []).map((i) => i.number);
-      payloads = [];
-      for (const num of numbers) {
+      const pages = parsePagedJson<{ items?: Array<{ number: number }> }>(stdout);
+      const numbers = [...new Set(pages.flatMap(page => (page.items ?? []).map(item => item.number)))];
+      payloads = await mapWithConcurrency(numbers, PULL_REQUEST_DETAIL_CONCURRENCY, async (num) => {
         const detail = await this.ghApi(
           buildApiArgs(`repos/${remote}/pulls/${num}`, {
             cacheSeconds: DEFAULT_CACHE_LIST_SECONDS,
           }),
         workspaceId,);
-        payloads.push(JSON.parse(detail.trim()) as GhPullPayload);
-      }
+        return JSON.parse(detail.trim()) as GhPullPayload;
+      });
     } else {
       const params = new URLSearchParams({
         state,
@@ -807,28 +866,10 @@ export class GhApiService {
         }),
     );
 
-    let rows = payloads.map((payload) =>
+    const rows = payloads.map((payload) =>
       mapPullToRow(workspaceId, remote, payload, activityByNumber.get(payload.number)),
     );
-    if (filters.createdByMe && filters.search === undefined) {
-      // createdByMe is a client-side filter against the authed user; the
-      // caller passes the user separately via the IPC layer where we have
-      // access to `GhCliStatus.user`. Skip here.
-    }
-    if (filters.withConflicts) {
-      rows = rows.filter((r) => r.mergeable === 'conflicting');
-    }
-    if (filters.search) {
-      const needle = filters.search.toLowerCase();
-      rows = rows.filter((r) => {
-        if (r.title.toLowerCase().includes(needle)) return true;
-        if (String(r.number).includes(needle)) return true;
-        return false;
-      });
-    }
-
-    await this.store.upsertList(rows);
-    return rows;
+    return this.store.upsertList(this.filterPullRequests(rows, filters));
   }
 
   async getPullRequest(
@@ -863,8 +904,20 @@ export class GhApiService {
       activityAt = (await this.store.getByNumber(workspaceId, remote, number))?.updatedAt;
     }
     const row = mapPullToRow(workspaceId, remote, payload, activityAt);
-    await this.store.upsertOne(row);
+    row.id = await this.store.upsertOne(row);
+    if (options.noCache) {
+      // Mutations fetch the new detail before broadcasting list-updated.
+      // A recently completed list must not hide that merge/close/reopen.
+      for (const [key, value] of this.completedLists) {
+        if (value.workspaceId === workspaceId && value.remote === remote) this.completedLists.delete(key);
+      }
+    }
     return row;
+  }
+
+  private async getCachedPullRequest(workspaceId: string, remote: Remote, number: number): Promise<PullRequestRow> {
+    return (await this.store.getByNumber(workspaceId, remote, number))
+      ?? this.getPullRequest(workspaceId, remote, number);
   }
 
   async getPullRequestFiles(
@@ -879,7 +932,7 @@ export class GhApiService {
       }),
     workspaceId,);
     const payloads = parsePagedJson<GhFilePayload>(stdout);
-    const prId = makePrId(remote, number);
+    const { id: prId } = await this.getCachedPullRequest(workspaceId, remote, number);
     const files = payloads.map((p) => mapFileToRow(prId, p));
     await this.store.replaceFiles(prId, files);
     return files;
@@ -897,7 +950,7 @@ export class GhApiService {
       }),
     workspaceId,);
     const payloads = parsePagedJson<GhCommitPayload>(stdout);
-    const prId = makePrId(remote, number);
+    const { id: prId } = await this.getCachedPullRequest(workspaceId, remote, number);
     const commits = payloads.map((p) => mapCommitToRow(prId, p));
 
     // The PR commits list omits stats; backfill additions/deletions from the
@@ -930,14 +983,7 @@ export class GhApiService {
     number: number,
   ): Promise<PullRequestCheckRow[]> {
     // We need the head sha; cheapest path is to read it from the cached PR.
-    const cached = await this.store.getByNumber(workspaceId, remote, number);
-    let headSha = cached?.headSha;
-    if (!headSha) {
-      const pr = await this.getPullRequest(workspaceId, remote, number);
-      headSha = pr.headSha;
-    }
-
-    const prId = makePrId(remote, number);
+    const { id: prId, headSha } = await this.getCachedPullRequest(workspaceId, remote, number);
     const out: PullRequestCheckRow[] = [];
 
     // Modern check-runs endpoint.
