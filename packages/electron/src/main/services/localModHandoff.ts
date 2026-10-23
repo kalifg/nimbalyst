@@ -30,3 +30,22 @@ export function acquireLocalModHandoff(): (() => void) | null {
 export function localModWorkInFlight(): number {
   return inFlight;
 }
+/**
+ * Claude CLI terminals report their turns through session state, so the agent
+ * check covers them. Shells that never report command state stay blockers.
+ */
+export function countLocalModTerminals(
+  terminals: Iterable<{
+    isCommandRunning?: boolean;
+    shell: { provider?: string };
+  }>
+): { busy: number; untracked: number } {
+  let busy = 0,
+    untracked = 0;
+  for (const terminal of terminals) {
+    if (terminal.shell.provider === "claude-code-cli") continue;
+    if (terminal.isCommandRunning === true) busy++;
+    else if (terminal.isCommandRunning === undefined) untracked++;
+  }
+  return { busy, untracked };
+}

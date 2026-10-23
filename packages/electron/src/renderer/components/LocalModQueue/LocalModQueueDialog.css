@@ -312,6 +312,59 @@
   font-size: 10px;
   margin-top: 6px;
 }
+.local-mods-blockers {
+  margin-top: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--nim-warning);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.local-mods-blockers strong {
+  display: block;
+  color: var(--nim-warning);
+  font-weight: 600;
+}
+.local-mods-blockers ul {
+  margin: 6px 0 10px;
+  padding-left: 16px;
+  line-height: 1.6;
+}
+.local-mods-blockers em {
+  font-style: normal;
+  color: var(--nim-text-muted);
+}
+.local-mods-blockers small {
+  display: block;
+  margin-top: 6px;
+  color: var(--nim-text-muted);
+  font-size: 10px;
+}
+.local-mods-blockers button {
+  font-size: 11px;
+  font-weight: 550;
+  padding: 6px 10px;
+  border: 1px solid var(--nim-border);
+  background: var(--nim-bg);
+  color: var(--nim-text);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.local-mods-blockers button.local-mods-force {
+  border-color: var(--nim-error);
+  color: var(--nim-error);
+}
+.local-mods-blockers button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.local-mods-force-confirm p {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.local-mods-force-confirm div {
+  display: flex;
+  gap: 8px;
+}
 .local-mods-details {
   grid-column: 1 / -1;
   font-size: 11px;

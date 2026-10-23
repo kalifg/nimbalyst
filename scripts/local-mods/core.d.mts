@@ -14,10 +14,19 @@ export function readQueue(
   installed: ModSelection
 ): Promise<ModQueue>;
 export function writeJson(path: string, value: unknown): Promise<void>;
-export function hashBundle(root: string): Promise<string>;
+export interface BundleFs {
+  access(path: string): Promise<void>;
+  lstat(path: string): Promise<import("node:fs").Stats>;
+  readdir(path: string): Promise<string[]>;
+  readFile(path: string, encoding: "utf8"): Promise<string>;
+  readlink(path: string): Promise<string>;
+  createReadStream(path: string): AsyncIterable<Buffer | string>;
+}
+export function hashBundle(root: string, fs?: BundleFs): Promise<string>;
 export function validateBundle(
   path: string,
-  selection: ModSelection
+  selection: ModSelection,
+  fs?: BundleFs
 ): Promise<string>;
 export function verifyManifest(
   actual: ModSelection,
