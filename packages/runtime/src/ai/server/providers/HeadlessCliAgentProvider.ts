@@ -48,6 +48,8 @@ export interface HeadlessCliEnvironmentLoaders {
   enhancedPathLoader: (() => string) | null;
   executablePathLoader: (() => string | null) | null;
   mcpEndpointDescriptorPathLoader?: (() => string) | null;
+  /** Local Claude-format plugin directories contributed by enabled extensions. */
+  extensionPluginPathsLoader?: ((workspacePath: string) => Promise<string[]>) | null;
 }
 
 /** Merge the login shell and enhanced PATH, then scrub credentials for turns and model discovery. */
@@ -317,6 +319,7 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
           permissionsPath: documentContext?.permissionsPath,
           nimbalystSessionId: sessionId,
           mcpEndpointDescriptorPath: this.getLoaders().mcpEndpointDescriptorPathLoader?.(),
+          extensionPluginPaths: await this.loadExtensionPluginPaths(workspacePath),
         },
       };
       const session = isResumedSession
@@ -573,6 +576,17 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
       }
     } catch {
       // Best effort -- the session reload catches up via ensureUpToDate.
+    }
+  }
+
+  private async loadExtensionPluginPaths(workspacePath: string): Promise<string[]> {
+    const loader = this.getLoaders().extensionPluginPathsLoader;
+    if (!loader) return [];
+    try {
+      return await loader(workspacePath);
+    } catch (error) {
+      console.warn(`[${this.descriptor.displayName}] Failed to load extension plugins:`, error);
+      return [];
     }
   }
 

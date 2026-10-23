@@ -57,7 +57,8 @@ vi.mock('../../mcp/metaAgentServer', () => ({
   setMetaAgentToolFns: vi.fn(),
 }));
 vi.mock('../metaAgentNotificationSignature', () => ({ computeNotificationSignature: vi.fn() }));
-vi.mock('../metaAgentMessageText', () => ({
+vi.mock('../metaAgentMessageText', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../metaAgentMessageText')>()),
   extractMessageText: (content: unknown) => (typeof content === 'string' ? content : ''),
   extractUserPrompts: () => ['original task'],
 }));

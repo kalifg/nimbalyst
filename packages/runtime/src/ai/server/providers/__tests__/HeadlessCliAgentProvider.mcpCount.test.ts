@@ -247,6 +247,94 @@ it('keeps the Cursor reply as the text after the last tool', async () => {
   ]);
 });
 
+it('runs a planning turn in Cursor plan mode and replies with the plan it proposed', async () => {
+  BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+  CursorAgentProvider.setCursorPathLoader(() => process.execPath);
+  CursorAgentProvider.setMCPConfigLoader(async () => ({}));
+  const plan = '# Create hello.txt\n\n## Change\n- Create hello.txt containing `hi`.\n';
+  const createPlan = { createPlanToolCall: { args: { name: 'Create hello.txt', plan, todos: [] } } };
+  let args: string[] = [];
+  const protocol = new CursorAgentProtocol({
+    createChat: async () => 'cursor-session',
+    runNdjson: async function* (options) {
+      args = options.args;
+      yield { kind: 'record', value: { type: 'assistant', message: { content: [{ type: 'text', text: 'Plan mode is on, so I can\'t create the file yet. Here\'s the plan.' }] } } };
+      yield { kind: 'record', value: { type: 'tool_call', subtype: 'started', call_id: 'plan-1', tool_call: createPlan } };
+      yield { kind: 'record', value: { type: 'tool_call', subtype: 'completed', call_id: 'plan-1', tool_call: { createPlanToolCall: { ...createPlan.createPlanToolCall, result: { success: {} } } } } };
+      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'Plan mode is on, so I can\'t create the file yet. Here\'s the plan.' } };
+    },
+  });
+  const provider = new CursorAgentProvider({ protocol });
+  await provider.initialize({ model: 'cursor-agent:auto' });
+  const chunks = [];
+  for await (const chunk of provider.sendMessage(
+    'create hello.txt',
+    { mode: 'planning' } as Parameters<CursorAgentProvider['sendMessage']>[1],
+    undefined,
+    undefined,
+    process.cwd(),
+  )) chunks.push(chunk);
+
+  expect(args.slice(args.indexOf('--mode'), args.indexOf('--mode') + 2)).toEqual(['--mode', 'plan']);
+  const reply = chunks.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content).join('');
+  expect(reply).toBe(`Plan mode is on, so I can't create the file yet. Here's the plan.\n\n${plan.trim()}`);
+});
+
+describe('Cursor extension skills', () => {
+  async function runTurn(loader: (workspacePath: string) => Promise<string[]>): Promise<{ args: string[]; chunks: Array<{ type: string }> }> {
+    BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+    CursorAgentProvider.setCursorPathLoader(() => process.execPath);
+    CursorAgentProvider.setMCPConfigLoader(async () => ({}));
+    CursorAgentProvider.setExtensionPluginPathsLoader(loader);
+    let args: string[] = [];
+    const protocol = new CursorAgentProtocol({
+      createChat: async () => 'cursor-session',
+      runNdjson: async function* (options) {
+        args = options.args;
+        yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'done' } };
+      },
+    });
+    const provider = new CursorAgentProvider({ protocol });
+    await provider.initialize({ model: 'cursor-agent:auto' });
+    const chunks = [];
+    for await (const chunk of provider.sendMessage('hello', undefined, undefined, undefined, process.cwd())) chunks.push(chunk);
+    return { args, chunks };
+  }
+
+  afterEach(() => CursorAgentProvider.setExtensionPluginPathsLoader(null));
+
+  it('loads the extension plugins Claude Code gets, for their skills', async () => {
+    const requested: string[] = [];
+    const { args } = await runTurn(async (workspacePath) => {
+      requested.push(workspacePath);
+      return ['/ext/excalidraw/claude-plugin', '/ext/mockuplm/claude-plugin'];
+    });
+    expect(requested).toEqual([process.cwd()]);
+    const pluginDirs = args.flatMap((arg, i) => (arg === '--plugin-dir' ? [args[i + 1]] : []));
+    expect(pluginDirs).toEqual(['/ext/excalidraw/claude-plugin', '/ext/mockuplm/claude-plugin']);
+  });
+
+  it('still runs the turn when the extension plugins cannot be listed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { args, chunks } = await runTurn(async () => { throw new Error('registry unavailable'); });
+    expect(args).not.toContain('--plugin-dir');
+    expect(chunks.some((chunk) => chunk.type === 'complete')).toBe(true);
+  });
+});
+
+it('runs an agent turn without plan mode', async () => {
+  let args: string[] = [];
+  const protocol = new CursorAgentProtocol({
+    runNdjson: async function* (options) {
+      args = options.args;
+      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'done' } };
+    },
+  });
+  const session = await protocol.resumeSession('cursor-session', { workspacePath: process.cwd() });
+  for await (const _event of protocol.sendMessage(session, { content: 'go', mode: 'agent' })) { /* drain */ }
+  expect(args).not.toContain('--mode');
+});
+
 describe('HeadlessCliAgentProvider MCP delivery count', () => {
   it('reports the count supplied by a delivering protocol', async () => {
     const provider = await runProvider(protocolWithDelivery(2));

@@ -2091,6 +2091,9 @@ app.whenReady().then(async () => {
         (workspacePath?: string) => syncHeadlessAgentMcpConfig('cursor-agent', MCP_PROVIDER_IDS.CURSOR, 'Cursor', workspacePath),
     );
     CursorAgentProvider.setMcpEndpointDescriptorPathLoader(getMcpEndpointDescriptorPath);
+    CursorAgentProvider.setExtensionPluginPathsLoader(async (workspacePath: string) =>
+        (await getAgentWorkflowService(workspacePath).getClaudeProviderPluginPaths()).map((plugin) => plugin.path),
+    );
 
     // Claude CLI (subscription) launcher shares the Claude Agent MCP filter —
     // the genuine CLI hits the identical MCP handlers as the SDK path (NIM-806).

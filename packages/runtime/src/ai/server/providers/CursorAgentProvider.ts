@@ -53,6 +53,7 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
   private static enhancedPathLoader: (() => string) | null = null;
   private static cursorPathLoader: (() => string | null) | null = null;
   private static mcpEndpointDescriptorPathLoader: (() => string) | null = null;
+  private static extensionPluginPathsLoader: ((workspacePath: string) => Promise<string[]>) | null = null;
 
   constructor(deps?: { protocol?: CursorAgentProtocol }) {
     super(CursorAgentProvider.loaders());
@@ -66,6 +67,7 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
       enhancedPathLoader: CursorAgentProvider.enhancedPathLoader,
       executablePathLoader: CursorAgentProvider.cursorPathLoader,
       mcpEndpointDescriptorPathLoader: CursorAgentProvider.mcpEndpointDescriptorPathLoader,
+      extensionPluginPathsLoader: CursorAgentProvider.extensionPluginPathsLoader,
     };
   }
 
@@ -112,6 +114,14 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
 
   static setMcpEndpointDescriptorPathLoader(loader: (() => string) | null): void {
     CursorAgentProvider.mcpEndpointDescriptorPathLoader = loader;
+  }
+
+  /**
+   * The CLI reads the skills in a Claude-format plugin directory, but not its
+   * commands (measured on 2026.10.22).
+   */
+  static setExtensionPluginPathsLoader(loader: ((workspacePath: string) => Promise<string[]>) | null): void {
+    CursorAgentProvider.extensionPluginPathsLoader = loader;
   }
 
   /**

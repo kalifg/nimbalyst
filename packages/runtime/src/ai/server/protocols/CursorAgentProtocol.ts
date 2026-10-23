@@ -45,6 +45,7 @@ interface CursorSessionRaw extends Record<string, unknown> {
   workspacePath: string;
   model?: string;
   pluginPath?: string;
+  extensionPluginPaths: string[];
   deliveredMcpServerCount: number;
 }
 
@@ -115,7 +116,7 @@ export class CursorAgentProtocol implements AgentProtocol {
     message: ProtocolMessage,
   ): AsyncIterable<ProtocolEvent> {
     const raw = (session.raw ?? {}) as CursorSessionRaw;
-    const args = this.buildArgs(session, raw, await buildPromptWithAttachments(message));
+    const args = this.buildArgs(session, raw, message.mode, await buildPromptWithAttachments(message));
 
     let sawResult = false;
     let modelDisplayName: string | undefined;
@@ -166,6 +167,7 @@ export class CursorAgentProtocol implements AgentProtocol {
   private buildArgs(
     session: ProtocolSession,
     raw: CursorSessionRaw,
+    mode: ProtocolMessage['mode'],
     prompt: string,
   ): string[] {
     const args = [
@@ -173,11 +175,17 @@ export class CursorAgentProtocol implements AgentProtocol {
       '-p',
       '--output-format', 'stream-json',
     ];
+    // Plan mode withholds the edit tools even under `--force`, and the plan
+    // comes back as a `createPlanToolCall`.
+    if (mode === 'planning') args.push('--mode', 'plan');
     // Stored model ids are namespaced (`cursor-agent:auto`); the CLI wants the
     // bare id.
     if (raw.model) args.push('--model', stripProviderNamespace(raw.model));
     if (raw.pluginPath) {
       args.push('--plugin-dir', raw.pluginPath, '--approve-mcps');
+    }
+    for (const extensionPluginPath of raw.extensionPluginPaths ?? []) {
+      args.push('--plugin-dir', extensionPluginPath);
     }
     // `--print` already grants write and shell access with no approval event
     // to intercept (measured: a run without `--force` still edited the file).
@@ -204,10 +212,14 @@ export class CursorAgentProtocol implements AgentProtocol {
           endpointDescriptorPath,
         })
       : null;
+    const extensionPluginPaths = options.raw?.extensionPluginPaths;
     return {
       workspacePath: options.workspacePath,
       model: options.model,
       pluginPath: plugin?.pluginPath,
+      extensionPluginPaths: Array.isArray(extensionPluginPaths)
+        ? extensionPluginPaths.filter((path): path is string => typeof path === 'string' && path.length > 0)
+        : [],
       deliveredMcpServerCount: plugin?.deliveredMcpServerCount ?? 0,
     };
   }

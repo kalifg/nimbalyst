@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Cursor Agent sessions can use Nimbalyst tools and update their session phase.
+- Cursor Agent sessions can use the skills Nimbalyst extensions provide, such as diagrams and mockups.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -18,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - Cursor Agent shows how full the context window is when the model name states its size.
+- Cursor Agent in Plan mode no longer edits files, and its reply includes the plan it proposed.
+- A coordinator reading a Cursor, Grok, or Copilot child session gets the child's reply, not its reasoning one word per line.
 
 ### Removed
 <!-- Removed features go here -->

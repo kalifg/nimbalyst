@@ -36,6 +36,10 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
     case 'tool_call': {
       const toolCall = asRecord(record.tool_call);
       if (!toolCall) return [];
+      // The plan is the answer to a planning turn, so it joins the reply
+      // rather than hiding in a tool card.
+      const plan = asString(asRecord(asRecord(toolCall.createPlanToolCall)?.args)?.plan);
+      if (plan) return record.subtype === 'started' ? [{ type: 'text', content: `\n\n${plan.trim()}` }] : [];
       const key = Object.keys(toolCall).find((k) => k in TOOL_CALL_KEYS);
       if (!key) return [];
       const body = asRecord(toolCall[key]) ?? {};
