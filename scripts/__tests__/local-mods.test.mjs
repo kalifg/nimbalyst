@@ -10,6 +10,8 @@ import {
   validateBundle,
   verifyManifest,
   installBundle,
+  lockStatus,
+  acquireLock,
 } from "../local-mods/core.mjs";
 
 const sha = (c) => c.repeat(40);
@@ -102,6 +104,28 @@ test("validation reads the bundle only through the supplied fs, so Electron can 
     [...used].sort(),
     ["access", "createReadStream", "lstat", "readFile", "readdir"]
   );
+});
+
+test("a lock left by a dead worker is set aside and reclaimed; an unrecorded lock is refused", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "nim-mods-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { spawnSync } = await import("node:child_process");
+  const dead = spawnSync(process.execPath, ["-e", "process.pid"]).pid;
+  const lock = join(root, "lock");
+  await mkdir(lock);
+  await writeFile(join(lock, "owner.json"), JSON.stringify({ pid: dead, id: "old" }));
+  assert.equal(await lockStatus(lock), "stale");
+  await acquireLock(lock, "new");
+  assert.deepEqual(JSON.parse(await readFile(join(lock, "owner.json"), "utf8")), {
+    pid: process.pid,
+    id: "new",
+  });
+  const { readdir } = await import("node:fs/promises");
+  assert.equal((await readdir(root)).filter((n) => n.startsWith("lock.stale-")).length, 1);
+  const unrecorded = join(root, "companion");
+  await mkdir(unrecorded);
+  assert.equal(await lockStatus(unrecorded), "held");
+  await assert.rejects(acquireLock(unrecorded, "next"), /Another local build or install is running/);
 });
 
 test("artifact replacement blocks install before changing the running bundle", async (t) => {

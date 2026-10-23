@@ -1,5 +1,5 @@
 import { app, BrowserWindow, shell } from "electron";
-import { readFile, access } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import * as originalFs from "original-fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -22,7 +22,7 @@ import {
 } from "../services/localModRepairSessions";
 import { safeHandle } from "../utils/ipcRegistry";
 import { windowStates, getWindowIdForWindow } from "../window/windowState";
-import { run } from "../../../../../scripts/local-mods/core.mjs";
+import { run, lockStatus } from "../../../../../scripts/local-mods/core.mjs";
 import type {
   ModBlocker,
   ModCommand,
@@ -67,16 +67,13 @@ async function activity(ownRequestId?: string): Promise<ModBlocker[]> {
     );
   if (dirtyEditorRegistry.getDirtyCount()) hard("Unsaved edits");
   if (localModWorkInFlight()) hard("Work is starting or finishing");
-  try {
-    const lock = join(stateDirectory(), "lock");
-    await access(lock);
+  const lock = join(stateDirectory(), "lock");
+  if ((await lockStatus(lock)) === "held") {
     const owner = await readFile(join(lock, "mod-queue-owner"), "utf8").catch(
       () => ""
     );
     if (!ownRequestId || owner !== ownRequestId)
       hard("A local build or installation is running");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const processes = await run("/bin/ps", ["-axo", "uid=,command="]);
   const uid = String(process.getuid!());

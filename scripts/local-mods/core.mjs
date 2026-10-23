@@ -45,6 +45,52 @@ export function createSelection(queue, selected) {
   }
   return { base: queue.base, patches: sorted(result.values()) };
 }
+/**
+ * "stale" only when the recorded worker process is verifiably gone; a lock
+ * without an owner record (e.g. the companion updater's) stays "held".
+ */
+export async function lockStatus(path) {
+  try {
+    await access(path);
+  } catch (error) {
+    if (error.code === "ENOENT") return "free";
+    throw error;
+  }
+  let owner;
+  try {
+    owner = JSON.parse(await readFile(join(path, "owner.json"), "utf8"));
+  } catch {
+    return "held";
+  }
+  if (!Number.isInteger(owner?.pid)) return "held";
+  try {
+    process.kill(owner.pid, 0);
+  } catch (error) {
+    return error.code === "ESRCH" ? "stale" : "held";
+  }
+  const command = await run("/bin/ps", ["-p", String(owner.pid), "-o", "command="]).catch(
+    () => ""
+  );
+  return command.includes("local-mods/worker.mjs") ? "held" : "stale";
+}
+export async function acquireLock(path, id) {
+  try {
+    await mkdir(path);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    if ((await lockStatus(path)) !== "stale")
+      throw new Error(
+        `Another local build or install is running (lock ${path}). Wait for it to finish.`
+      );
+    // Kept aside rather than deleted so a misjudged lock can be inspected.
+    await rename(path, `${path}.stale-${Date.now()}-${process.pid}`);
+    await mkdir(path);
+  }
+  await writeFile(
+    join(path, "owner.json"),
+    JSON.stringify({ pid: process.pid, id })
+  );
+}
 export async function writeJson(path, value) {
   await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
   const temp = path + ".tmp";

@@ -15,6 +15,7 @@ import {
   validateBundle,
   installBundle,
   verifyManifest,
+  acquireLock,
 } from "./core.mjs";
 
 const [mode, requestPath] = process.argv.slice(2);
@@ -56,10 +57,10 @@ try {
   const lockDirectory = join(request.appsDirectory, ".Nimbalyst.mod-queue");
   await mkdir(lockDirectory, { recursive: true, mode: 0o700 });
   lock = join(lockDirectory, "lock");
-  await mkdir(lock);
-  ownsLock = true; // No heuristic stale-lock deletion.
+  await acquireLock(lock, request.id);
+  ownsLock = true;
   updateLock = join(dirname(dirname(root)), "lock");
-  await mkdir(updateLock);
+  await acquireLock(updateLock, request.id);
   ownsUpdateLock = true;
   await writeFile(join(updateLock, "mod-queue-owner"), request.id);
   heartbeat = setInterval(() => {
