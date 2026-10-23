@@ -7,6 +7,7 @@ import {
   createSelection,
   identity,
   hashBundle,
+  validateBundle,
   verifyManifest,
   installBundle,
 } from "../local-mods/core.mjs";
@@ -76,6 +77,30 @@ test("approval binds the full selection; excluded updates retain installed revis
         selected
       ),
     /match/
+  );
+});
+
+test("validation reads the bundle only through the supplied fs, so Electron can bypass its asar patch", async (t) => {
+  const paths = await fixture(t);
+  const fs = await import("node:fs");
+  const used = new Set();
+  const spy = Object.fromEntries(
+    ["access", "lstat", "readdir", "readFile", "readlink"].map((name) => [
+      name,
+      (...args) => (used.add(name), fs.promises[name](...args)),
+    ])
+  );
+  spy.createReadStream = (path) => (
+    used.add("createReadStream"), fs.createReadStream(path)
+  );
+  const selection = { base: sha("a"), patches: [patch("one", "b")] };
+  assert.equal(
+    await validateBundle(paths.staged, selection, spy),
+    await hashBundle(paths.staged)
+  );
+  assert.deepEqual(
+    [...used].sort(),
+    ["access", "createReadStream", "lstat", "readFile", "readdir"]
   );
 });
 

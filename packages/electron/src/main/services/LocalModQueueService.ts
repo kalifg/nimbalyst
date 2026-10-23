@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rm, access, mkdir, realpath } from "node:fs/promises";
+import {
+  readFile,
+  rm,
+  access,
+  mkdir,
+  realpath,
+  appendFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -10,6 +17,7 @@ import {
   validateBundle,
   verifyManifest,
   run,
+  type BundleFs,
 } from "../../../../../scripts/local-mods/core.mjs";
 import type {
   ModCommand,
@@ -17,7 +25,10 @@ import type {
   ModSelection,
   ModRepairDraft,
   ModRepairInput,
+  ModBlocker,
 } from "../../shared/localMods";
+
+const ACTIVITY_UNAVAILABLE = "Activity or queue information is unavailable";
 import { acquireLocalModHandoff } from "./localModHandoff";
 import { readLocalModLog } from "./localModDiagnostics";
 
@@ -45,7 +56,9 @@ interface Options {
   worker: string;
   supported: boolean;
   readInstalled: () => Promise<ModSelection>;
-  activity: (ownRequestId?: string) => Promise<string[]>;
+  /** Unpatched fs for hashing staged bundles; see `hashBundle`. */
+  bundleFs?: BundleFs;
+  activity: (ownRequestId?: string) => Promise<ModBlocker[]>;
   freeze: () => () => void;
   quit: () => void;
   repairSessions?: {
@@ -68,6 +81,9 @@ export class LocalModQueueService {
   private root: string;
   private initialized = false;
   private repairFlight?: Promise<{ sessionId: string; workspacePath: string }>;
+  private pausedError?: string;
+  /** One install attempt only; never persisted or carried into idle waiting. */
+  private forceInstall = false;
   constructor(private options: Options) {
     this.root = join(options.stateDirectory, "mod-queue");
     this.state = {
@@ -184,9 +200,15 @@ export class LocalModQueueService {
         this.state.legacyStaged = false;
       }
       this.state.blockers = await this.options.activity(ownRequestId);
+      if (
+        !this.state.blockers.length &&
+        this.pausedError &&
+        this.state.error === this.pausedError
+      )
+        this.state.error = undefined;
     } catch (error) {
       this.state.error = String(error);
-      this.state.blockers = ["Activity or queue information is unavailable"];
+      this.state.blockers = [{ reason: ACTIVITY_UNAVAILABLE, forceable: false }];
     }
     return this.state;
   }
@@ -238,9 +260,7 @@ export class LocalModQueueService {
         if (
           !queue ||
           (this.state.error &&
-            this.state.blockers.includes(
-              "Activity or queue information is unavailable"
-            ))
+            this.state.blockers.some((b) => b.reason === ACTIVITY_UNAVAILABLE))
         )
           throw new Error(this.state.error || "Queue unavailable.");
         if (input.queueId !== queue.id)
@@ -312,10 +332,17 @@ export class LocalModQueueService {
           input.selectionId !== this.state.selectionId
         )
           throw new Error("No verified approved build is ready.");
-        this.state.restartWhenIdle = input.restartWhenIdle === true;
+        this.forceInstall = input.force === true;
+        this.state.restartWhenIdle =
+          !this.forceInstall && input.restartWhenIdle === true;
         this.autoInstall = true;
         this.state.phase = "ready";
-        await this.tryInstall();
+        this.state.error = undefined;
+        try {
+          await this.tryInstall();
+        } finally {
+          this.forceInstall = false;
+        }
       } else throw new Error("Unknown local update action.");
       return this.state;
     } catch (error) {
@@ -414,14 +441,11 @@ export class LocalModQueueService {
     try {
       await this.refresh();
       if (this.getPhase() === "stale") return;
-      if (this.state.blockers.length) {
-        this.state.phase = this.state.restartWhenIdle ? "waiting" : "ready";
-        if (!this.state.restartWhenIdle) this.autoInstall = false;
-        return;
-      }
+      if (this.blocking().length) return await this.pauseForActivity();
       const artifact = await validateBundle(
         this.request.staged,
-        this.request.selection
+        this.request.selection,
+        this.options.bundleFs
       );
       if (artifact !== this.state.artifact) {
         this.state.phase = "stale";
@@ -435,11 +459,7 @@ export class LocalModQueueService {
       if (!this.autoInstall) return;
       await this.refresh();
       if (this.getPhase() === "stale" || !this.autoInstall) return;
-      if (this.state.blockers.length) {
-        this.state.phase = "waiting";
-        if (!this.state.restartWhenIdle) this.autoInstall = false;
-        return;
-      }
+      if (this.blocking().length) return await this.pauseForActivity();
       const release = acquireLocalModHandoff();
       if (!release) {
         this.state.phase = "waiting";
@@ -483,16 +503,18 @@ export class LocalModQueueService {
         if (
           this.getPhase() === "stale" ||
           !this.autoInstall ||
-          this.state.blockers.length
+          this.blocking().length
         ) {
           await rm(consent, { force: true });
           this.restore?.();
-          if (this.autoInstall && this.getPhase() !== "stale") {
-            this.state.phase = this.state.restartWhenIdle ? "waiting" : "ready";
-            this.autoInstall = this.state.restartWhenIdle;
-          }
+          if (this.autoInstall && this.getPhase() !== "stale")
+            await this.pauseForActivity();
           return;
         }
+        if (this.forceInstall && this.state.blockers.length)
+          await this.appendLog(
+            `Forced restart, interrupting: ${this.reasons(this.state.blockers)}`
+          );
         this.autoInstall = false;
         unfreeze = this.options.freeze();
         this.state.phase = "installing";
@@ -518,6 +540,37 @@ export class LocalModQueueService {
     } finally {
       this.preparingInstall = false;
     }
+  }
+  private blocking(): ModBlocker[] {
+    return this.forceInstall
+      ? this.state.blockers.filter((b) => !b.forceable)
+      : this.state.blockers;
+  }
+  private reasons(blockers: ModBlocker[]): string {
+    return blockers.map((b) => b.reason).join(", ");
+  }
+  private async pauseForActivity(): Promise<void> {
+    const blockers = this.reasons(this.blocking());
+    if (this.state.restartWhenIdle) {
+      if (this.state.phase !== "waiting")
+        await this.appendLog(`Waiting to install until idle: ${blockers}`);
+      this.state.phase = "waiting";
+      return;
+    }
+    this.autoInstall = false;
+    this.state.phase = "ready";
+    this.pausedError = this.forceInstall
+      ? `Not installed: ${blockers}. Force restart can't skip these; resolve them first.`
+      : `Not installed: ${blockers}. Finish that work, turn on Restart when idle, or force the restart.`;
+    this.state.error = this.pausedError;
+    await this.appendLog(this.pausedError);
+  }
+  private async appendLog(message: string): Promise<void> {
+    const path = this.logPath();
+    if (!path) return;
+    await appendFile(path, `[${new Date().toISOString()}] ${message}\n`).catch(
+      (error) => console.warn("[LocalModQueue] Could not write update log:", error)
+    );
   }
   recoveryPath(): string | undefined {
     return this.state.recoveryAvailable ? this.request?.previous : undefined;

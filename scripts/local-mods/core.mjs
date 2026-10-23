@@ -51,20 +51,25 @@ export async function writeJson(path, value) {
   await writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
   await rename(temp, path);
 }
-export async function hashBundle(root) {
+const nodeFs = { access, lstat, readdir, readFile, readlink, createReadStream };
+/**
+ * Electron's main process must pass `original-fs`: its patched `fs` treats
+ * `app.asar` as a directory, so hashes differ from the Node worker's or fail.
+ */
+export async function hashBundle(root, fs = nodeFs) {
   const hash = createHash("sha256");
   async function visit(path) {
-    const stat = await lstat(path),
+    const stat = await fs.lstat(path),
       name = relative(root, path);
     hash.update(
       JSON.stringify([name, stat.mode, stat.isFile() ? stat.size : 0])
     );
-    if (stat.isSymbolicLink()) hash.update(await readlink(path));
+    if (stat.isSymbolicLink()) hash.update(await fs.readlink(path));
     else if (stat.isDirectory()) {
-      for (const child of (await readdir(path)).sort())
+      for (const child of (await fs.readdir(path)).sort())
         await visit(join(path, child));
     } else if (stat.isFile()) {
-      for await (const chunk of createReadStream(path)) hash.update(chunk);
+      for await (const chunk of fs.createReadStream(path)) hash.update(chunk);
     } else throw new Error("Unsupported file in built app: " + name);
   }
   await visit(root);
@@ -172,23 +177,23 @@ export async function readQueue(repo, manifestPath, installedManifest) {
     installedBase,
   };
 }
-export async function validateBundle(path, selection) {
+export async function validateBundle(path, selection, fs = nodeFs) {
   for (const name of [
     "Contents/MacOS/Nimbalyst",
     "Contents/Info.plist",
     "Contents/Resources/app.asar",
   ])
-    await access(join(path, name));
+    await fs.access(join(path, name));
   verifyManifest(
     JSON.parse(
-      await readFile(
+      await fs.readFile(
         join(path, "Contents/Resources/build-patches.json"),
         "utf8"
       )
     ),
     selection
   );
-  return hashBundle(path);
+  return hashBundle(path, fs);
 }
 export async function installBundle({
   app,

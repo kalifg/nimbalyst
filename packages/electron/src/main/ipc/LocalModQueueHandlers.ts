@@ -1,5 +1,6 @@
 import { app, BrowserWindow, shell } from "electron";
 import { readFile, access } from "node:fs/promises";
+import * as originalFs from "original-fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { getSessionStateManager } from "@nimbalyst/runtime/ai/server/SessionStateManager";
@@ -23,6 +24,7 @@ import { safeHandle } from "../utils/ipcRegistry";
 import { windowStates, getWindowIdForWindow } from "../window/windowState";
 import { run } from "../../../../../scripts/local-mods/core.mjs";
 import type {
+  ModBlocker,
   ModCommand,
   ModSelection,
   ModRepairInput,
@@ -39,22 +41,32 @@ const readInstalled = async (): Promise<ModSelection> =>
     await readFile(join(process.resourcesPath, "build-patches.json"), "utf8")
   );
 
-async function activity(ownRequestId?: string): Promise<string[]> {
-  const blockers: string[] = [];
+async function activity(ownRequestId?: string): Promise<ModBlocker[]> {
+  const blockers: ModBlocker[] = [];
+  const soft = (reason: string) => blockers.push({ reason, forceable: true });
+  const hard = (reason: string) => blockers.push({ reason, forceable: false });
   const agents = getSessionStateManager().getRunningSessionIds().length;
-  if (agents) blockers.push(`${agents} active agent${agents === 1 ? "" : "s"}`);
+  if (agents) soft(`${agents} active agent${agents === 1 ? "" : "s"}`);
   const pending = (await getQueuedPromptsStore().listSessionIdsWithPending())
     .length;
-  if (pending) blockers.push(`${pending} session queues waiting to run`);
+  if (pending) soft(`${pending} session queues waiting to run`);
   if (getSessionsWithPendingPrompt().length)
-    blockers.push("An agent is waiting for a response");
-  const terminals = getTerminalSessionManager().getLocalModBusyTerminalCount();
-  if (terminals)
-    blockers.push(
-      `${terminals} busy or unverified terminals (finish commands or close terminals)`
+    soft("An agent is waiting for a response");
+  const terminals = getTerminalSessionManager().getLocalModTerminalActivity();
+  if (terminals.busy)
+    soft(
+      `${terminals.busy} terminal${terminals.busy === 1 ? "" : "s"} running a command`
     );
-  if (dirtyEditorRegistry.getDirtyCount()) blockers.push("Unsaved edits");
-  if (localModWorkInFlight()) blockers.push("Work is starting or finishing");
+  if (terminals.untracked)
+    soft(
+      `${terminals.untracked} terminal${
+        terminals.untracked === 1 ? "" : "s"
+      } whose activity can't be tracked (close ${
+        terminals.untracked === 1 ? "it" : "them"
+      })`
+    );
+  if (dirtyEditorRegistry.getDirtyCount()) hard("Unsaved edits");
+  if (localModWorkInFlight()) hard("Work is starting or finishing");
   try {
     const lock = join(stateDirectory(), "lock");
     await access(lock);
@@ -62,24 +74,31 @@ async function activity(ownRequestId?: string): Promise<string[]> {
       () => ""
     );
     if (!ownRequestId || owner !== ownRequestId)
-      blockers.push("A local build or installation is running");
+      hard("A local build or installation is running");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const processes = await run("/bin/ps", ["-axo", "uid=,command="]);
   const uid = String(process.getuid!());
+  const commands = processes.split("\n").flatMap((line) => {
+    const match = line.trim().match(/^(\d+)\s+(.*)$/);
+    return match?.[1] === uid ? [match[2]] : [];
+  });
+  // The companion updater and packager can replace the app bundle themselves.
   if (
-    processes.split("\n").some((line) => {
-      const match = line.trim().match(/^(\d+)\s+(.*)$/);
-      return (
-        match?.[1] === uid &&
-        /(?:^|[\s/])(?:nimbalyst-update|electron-builder|vitest|tsc)(?:\s|$)|(?:pnpm|npm)\s+(?:run\s+)?(?:build|typecheck|test)(?:[\s:]|$)|vite\s+build/.test(
-          match[2]
-        )
-      );
-    })
+    commands.some((c) =>
+      /(?:^|[\s/])(?:nimbalyst-update|electron-builder)(?:\s|$)/.test(c)
+    )
   )
-    blockers.push("A build or validation command is still running");
+    hard("Another Nimbalyst build or update is running");
+  if (
+    commands.some((c) =>
+      /(?:^|[\s/])(?:vitest|tsc)(?:\s|$)|(?:pnpm|npm)\s+(?:run\s+)?(?:build|typecheck|test)(?:[\s:]|$)|vite\s+build/.test(
+        c
+      )
+    )
+  )
+    soft("A build or validation command is still running");
   return blockers;
 }
 
@@ -99,6 +118,14 @@ export async function registerLocalModQueueHandlers(): Promise<void> {
       app.getPath("exe") ===
         join(home, "Applications/Nimbalyst.app/Contents/MacOS/Nimbalyst"),
     readInstalled,
+    bundleFs: {
+      access: (path) => originalFs.promises.access(path),
+      lstat: (path) => originalFs.promises.lstat(path),
+      readdir: (path) => originalFs.promises.readdir(path),
+      readFile: (path, encoding) => originalFs.promises.readFile(path, encoding),
+      readlink: (path) => originalFs.promises.readlink(path),
+      createReadStream: (path) => originalFs.createReadStream(path),
+    },
     repairSessions: localModRepairSessions,
     activity,
     freeze: () => {

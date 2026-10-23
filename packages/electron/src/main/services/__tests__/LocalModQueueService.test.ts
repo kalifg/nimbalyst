@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalModQueueService } from "../LocalModQueueService";
 import * as core from "../../../../../../scripts/local-mods/core.mjs";
-import type { ModSelection } from "../../../shared/localMods";
+import type { BundleFs } from "../../../../../../scripts/local-mods/core.mjs";
+import type { ModBlocker, ModSelection } from "../../../shared/localMods";
 
 const disposers: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -52,7 +53,7 @@ async function setup() {
   };
   const quit = vi.fn(),
     freeze = vi.fn(() => vi.fn()),
-    activity = vi.fn(async () => [] as string[]);
+    activity = vi.fn(async () => [] as ModBlocker[]);
   const options = {
     home,
     stateDirectory,
@@ -254,7 +255,7 @@ describe("local mod requests", () => {
     });
     const tick = t.tick();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-    t.activity.mockResolvedValue(["A new agent started"]);
+    t.activity.mockResolvedValue([{ reason: "A new agent started", forceable: true }]);
     release();
     await tick;
     expect(t.service.state.phase).toBe("waiting");
@@ -302,7 +303,7 @@ it("activity arriving under the final lease returns to waiting and revokes the i
   const t = await setup();
   vi.spyOn(core, "validateBundle").mockResolvedValue("approved-artifact");
   t.activity.mockImplementation(async (ownRequestId?: string) =>
-    ownRequestId ? ["A new agent started"] : []
+    ownRequestId ? [{ reason: "A new agent started", forceable: true }] : []
   );
   await t.service.command({
     action: "update",
@@ -320,9 +321,81 @@ it("activity arriving under the final lease returns to waiting and revokes the i
   ).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("the one-step request hands off an unchanged build without a second approval", async () => {
+it("install while busy without idle waiting names the blockers, logs the refusal, and installs once they clear", async () => {
   const t = await setup();
   vi.spyOn(core, "validateBundle").mockResolvedValue("approved-artifact");
+  t.activity.mockResolvedValue([
+    { reason: "1 terminal running a command", forceable: true },
+  ]);
+  await t.service.command({
+    action: "update",
+    queueId: t.service.state.queue!.id,
+    selected: ["MD/one"],
+  });
+  await t.tick();
+  const install = {
+    action: "install" as const,
+    selectionId: t.service.state.selectionId!,
+    restartWhenIdle: false,
+  };
+  await t.service.command(install);
+  expect(t.service.state.phase).toBe("ready");
+  expect(t.service.state.error).toMatch(/Not installed: 1 terminal running a command/);
+  expect(t.worker.mock.calls.map((c) => c[0])).toEqual(["build"]);
+  const { root } = await t.readRequest();
+  expect(await readFile(join(root, "update.log"), "utf8")).toMatch(
+    /Not installed: 1 terminal running a command/
+  );
+  t.activity.mockResolvedValue([]);
+  await t.service.refresh();
+  expect(t.service.state.error).toBeUndefined();
+  await t.service.command(install);
+  expect(t.quit).toHaveBeenCalledOnce();
+  expect(t.service.state.phase).toBe("installing");
+});
+
+it("force restart skips only forceable activity, and logs what it interrupted", async () => {
+  const t = await setup();
+  vi.spyOn(core, "validateBundle").mockResolvedValue("approved-artifact");
+  const agent = { reason: "1 active agent", forceable: true };
+  t.activity.mockResolvedValue([
+    agent,
+    { reason: "Unsaved edits", forceable: false },
+  ]);
+  await t.service.command({
+    action: "update",
+    queueId: t.service.state.queue!.id,
+    selected: ["MD/one"],
+  });
+  await t.tick();
+  const force = {
+    action: "install" as const,
+    selectionId: t.service.state.selectionId!,
+    restartWhenIdle: true,
+    force: true,
+  };
+  await t.service.command(force);
+  expect(t.service.state.phase).toBe("ready");
+  expect(t.service.state.restartWhenIdle).toBe(false);
+  expect(t.service.state.error).toMatch(/Not installed: Unsaved edits\. Force restart can't skip/);
+  expect(t.quit).not.toHaveBeenCalled();
+  t.activity.mockResolvedValue([agent]);
+  await t.service.command(force);
+  expect(t.quit).toHaveBeenCalledOnce();
+  expect(t.service.state.phase).toBe("installing");
+  const { root } = await t.readRequest();
+  expect(await readFile(join(root, "update.log"), "utf8")).toMatch(
+    /Forced restart, interrupting: 1 active agent/
+  );
+});
+
+it("the one-step request hands off an unchanged build without a second approval", async () => {
+  const t = await setup();
+  const validate = vi
+    .spyOn(core, "validateBundle")
+    .mockResolvedValue("approved-artifact");
+  const bundleFs = {} as BundleFs;
+  Object.assign(t.options, { bundleFs });
   await t.service.command({
     action: "update",
     queueId: t.service.state.queue!.id,
@@ -330,6 +403,11 @@ it("the one-step request hands off an unchanged build without a second approval"
     restartWhenIdle: false,
   });
   await t.tick();
+  expect(validate).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.anything(),
+    bundleFs
+  );
   expect(t.worker.mock.calls.map((c) => c[0])).toEqual(["build", "install"]);
   expect(t.quit).toHaveBeenCalledOnce();
   expect(t.service.state.phase).toBe("installing");

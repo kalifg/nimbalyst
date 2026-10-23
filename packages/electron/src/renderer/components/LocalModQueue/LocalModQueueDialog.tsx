@@ -84,6 +84,7 @@ export function LocalModQueueDialog({
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const [selectionChanged, setSelectionChanged] = useState(false);
+  const [confirmForce, setConfirmForce] = useState(false);
   const initializedQueue = useRef("");
   const closeRef = useRef<HTMLButtonElement>(null);
   const mounted = useRef(false);
@@ -141,6 +142,9 @@ export function LocalModQueueDialog({
     )
       setRestartWhenIdle(false);
   }, [state?.phase]);
+  useEffect(() => {
+    setConfirmForce(false);
+  }, [state?.phase, state?.blockers.length]);
   if (!isOpen) return null;
   const queue = state?.queue;
   const pending =
@@ -174,6 +178,9 @@ export function LocalModQueueDialog({
     selectionMatches &&
     !selectionChanged &&
     ["ready", "waiting", "preparing", "canceled"].includes(phase);
+  const blockers = state?.blockers ?? [];
+  const showBlockers = ready && blockers.length > 0;
+  const hardBlocked = blockers.some((b) => !b.forceable);
   const step =
     phase === "validating"
       ? 1
@@ -220,6 +227,15 @@ export function LocalModQueueDialog({
           }
         : { action: "update", queueId: queue!.id, selected, restartWhenIdle }
     );
+  const forceRestart = () => {
+    setConfirmForce(false);
+    void invoke({
+      action: "install",
+      selectionId: state!.selectionId!,
+      restartWhenIdle: false,
+      force: true,
+    });
+  };
   const changeSelection = (branch: string, checked: boolean) => {
     setSelected((old) =>
       checked ? [...old, branch] : old.filter((b) => b !== branch)
@@ -440,6 +456,61 @@ export function LocalModQueueDialog({
                 )}
               </div>
             </div>
+            {showBlockers && (
+              <div
+                className="local-mods-blockers"
+                data-testid="local-mods-blockers"
+              >
+                <strong>Restart is blocked by</strong>
+                <ul>
+                  {blockers.map((b) => (
+                    <li key={b.reason}>
+                      {b.reason}
+                      {!b.forceable && <em> · resolve first</em>}
+                    </li>
+                  ))}
+                </ul>
+                {confirmForce ? (
+                  <div
+                    className="local-mods-force-confirm"
+                    role="group"
+                    aria-label="Confirm force restart"
+                  >
+                    <p>
+                      Force restart stops running agent turns and terminal
+                      commands immediately.
+                    </p>
+                    <div>
+                      <button
+                        className="local-mods-force"
+                        disabled={sending}
+                        onClick={forceRestart}
+                      >
+                        Force restart now
+                      </button>
+                      <button onClick={() => setConfirmForce(false)}>
+                        Keep waiting
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      className="local-mods-force"
+                      disabled={sending || hardBlocked || phase === "preparing"}
+                      onClick={() => setConfirmForce(true)}
+                    >
+                      Force restart…
+                    </button>
+                    {hardBlocked && (
+                      <small>
+                        Force restart can’t skip items marked resolve first.
+                      </small>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             {!upToDate && (
               <label className="local-mods-idle-option">
                 <input
@@ -462,8 +533,10 @@ export function LocalModQueueDialog({
                 <span>
                   <strong>Restart when idle</strong>
                   <small>
-                    {state?.blockers.length
-                      ? state.blockers.join(" · ")
+                    {showBlockers
+                      ? "Waits for the items listed above"
+                      : blockers.length
+                      ? blockers.map((b) => b.reason).join(" · ")
                       : "No active work detected"}
                   </small>
                   <small>

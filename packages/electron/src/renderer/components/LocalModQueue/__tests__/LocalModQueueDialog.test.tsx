@@ -197,3 +197,31 @@ it("idle restart is explicit per request and cancel revokes a pending restart", 
     expect(waiting.localModsCommand).toHaveBeenCalledWith({ action: "cancel" })
   );
 });
+it("lists what blocks a ready restart and forces it only after confirmation and when nothing must be resolved first", async () => {
+  const api = bridge("waiting");
+  api.state.blockers = [
+    { reason: "2 active agents", forceable: true },
+    { reason: "Unsaved edits", forceable: false },
+  ];
+  const view = render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);
+  const panel = await screen.findByTestId("local-mods-blockers");
+  expect(panel.textContent).toContain("2 active agents");
+  expect(
+    (screen.getByRole("button", { name: "Force restart…" }) as HTMLButtonElement)
+      .disabled
+  ).toBe(true);
+  view.unmount();
+  api.state.blockers = [{ reason: "2 active agents", forceable: true }];
+  render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Force restart…" }));
+  expect(api.localModsCommand).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Force restart now" }));
+  await waitFor(() =>
+    expect(api.localModsCommand).toHaveBeenCalledWith({
+      action: "install",
+      selectionId: "selection-1",
+      restartWhenIdle: false,
+      force: true,
+    })
+  );
+});

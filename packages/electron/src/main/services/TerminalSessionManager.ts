@@ -1,4 +1,4 @@
-import { withLocalModWork, assertLocalModWorkAllowed } from './localModHandoff';
+import { withLocalModWork, assertLocalModWorkAllowed, countLocalModTerminals } from './localModHandoff';
 /**
  * TerminalSessionManager - Manages PTY processes for terminal sessions
  *
@@ -1125,8 +1125,8 @@ export class TerminalSessionManager {
   /**
    * Write data to a terminal (user input)
    */
-  getLocalModBusyTerminalCount(): number {
-    return [...this.terminals.values()].filter(t => t.isCommandRunning !== false).length;
+  getLocalModTerminalActivity(): { busy: number; untracked: number } {
+    return countLocalModTerminals(this.terminals.values());
   }
 
   writeToTerminal(sessionId: string, data: string): void {

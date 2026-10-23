@@ -56,6 +56,11 @@ export interface ModRepairInput {
   title: string;
   prompt: string;
 }
+/** `forceable` activity is interrupted by a forced restart; the rest must clear first. */
+export interface ModBlocker {
+  reason: string;
+  forceable: boolean;
+}
 export interface ModQueueState {
   supported: boolean;
   queue?: ModQueue;
@@ -63,7 +68,7 @@ export interface ModQueueState {
   selection?: ModSelection;
   selectionId?: string;
   restartWhenIdle: boolean;
-  blockers: string[];
+  blockers: ModBlocker[];
   error?: string;
   logAvailable: boolean;
   artifact?: string;
@@ -81,5 +86,10 @@ export type ModCommand =
       selected: string[];
       restartWhenIdle?: boolean;
     }
-  | { action: "install"; selectionId: string; restartWhenIdle: boolean }
+  | {
+      action: "install";
+      selectionId: string;
+      restartWhenIdle: boolean;
+      force?: boolean;
+    }
   | { action: "cancel" | "log" | "recovery" };
