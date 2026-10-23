@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { rm } from 'node:fs/promises';
 import type { AgentProtocol, ProtocolSession } from '../../protocols/ProtocolInterface';
 import type { GrokACPProtocol } from '../../protocols/GrokACPProtocol';
 import { BaseAgentProvider } from '../BaseAgentProvider';
@@ -55,7 +56,10 @@ async function runProvider(protocol: GrokACPProtocol): Promise<GrokBuildProvider
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   CursorAgentProvider.setCursorPathLoader(null);
+  CursorAgentProvider.setMCPConfigLoader(null);
+  CursorAgentProvider.setMcpEndpointDescriptorPathLoader(null);
   BaseAgentProvider.setTrustChecker(null);
   GrokBuildProvider.setMCPConfigLoader(null);
   GrokBuildProvider.setGrokPathLoader(null);
@@ -144,6 +148,103 @@ it('hands attachments to the Cursor CLI through the prompt, which has no file in
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('loads Nimbalyst MCP servers through a per-session plugin', async () => {
+  let args: string[] = [];
+  const protocol = new CursorAgentProtocol({
+    runNdjson: async function* (options) {
+      args = options.args;
+      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'done' } };
+    },
+  });
+  const session = await protocol.resumeSession('cursor-session', {
+    workspacePath: process.cwd(),
+    model: 'cursor-agent:auto',
+    systemPrompt: 'Use Nimbalyst tools.',
+    mcpServers: {
+      nimbalyst: {
+        command: '',
+        url: 'http://127.0.0.1:3456/mcp/core?workspacePath=%2Frepo&sessionId=nimbalyst-session',
+      },
+    },
+    raw: {
+      nimbalystSessionId: 'nimbalyst-session',
+      mcpEndpointDescriptorPath: '/private/app/mcp-endpoint.json',
+    },
+  });
+  try {
+    for await (const _event of protocol.sendMessage(session, { content: 'hello' })) { /* drain */ }
+    const pluginIndex = args.indexOf('--plugin-dir');
+    expect(pluginIndex).toBeGreaterThan(0);
+    expect(args[pluginIndex + 2]).toBe('--approve-mcps');
+    expect(session.deliveredMcpServerCount).toBe(1);
+  } finally {
+    const pluginIndex = args.indexOf('--plugin-dir');
+    if (pluginIndex > 0) await rm(args[pluginIndex + 1], { recursive: true, force: true });
+  }
+});
+
+it('reports the latest prompt as context fill and the window the model name states', async () => {
+  BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+  CursorAgentProvider.setCursorPathLoader(() => process.execPath);
+  CursorAgentProvider.setMCPConfigLoader(async () => ({}));
+  const protocol = new CursorAgentProtocol({
+    createChat: async () => 'cursor-session',
+    runNdjson: async function* () {
+      yield { kind: 'record', value: { type: 'system', subtype: 'init', model: 'Claude Opus 5.5 1M High' } };
+      yield {
+        kind: 'record',
+        value: {
+          type: 'result',
+          subtype: 'success',
+          result: 'done',
+          usage: { inputTokens: 100, outputTokens: 5, cacheReadTokens: 900, cacheWriteTokens: 0 },
+        },
+      };
+    },
+  });
+  const provider = new CursorAgentProvider({ protocol });
+  await provider.initialize({ model: 'cursor-agent:claude-opus-5-5-high' });
+  const chunks = [];
+  for await (const chunk of provider.sendMessage(
+    'hello',
+    undefined,
+    'nimbalyst-session',
+    undefined,
+    process.cwd(),
+  )) chunks.push(chunk);
+
+  expect(chunks.find((chunk) => chunk.type === 'complete')).toMatchObject({
+    contextWindow: 1_000_000,
+    contextFillTokens: 1_000,
+    usage: { input_tokens: 1_000, output_tokens: 5, total_tokens: 1_005 },
+  });
+});
+
+it('keeps the Cursor reply as the text after the last tool', async () => {
+  BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
+  CursorAgentProvider.setCursorPathLoader(() => process.execPath);
+  CursorAgentProvider.setMCPConfigLoader(async () => ({}));
+  const protocol = new CursorAgentProtocol({
+    createChat: async () => 'cursor-session',
+    runNdjson: async function* () {
+      yield { kind: 'record', value: { type: 'assistant', message: { content: [{ type: 'text', text: '> Auto routed to Grok 4.7\n\nI\'ll inspect the diff.' }] } } };
+      yield { kind: 'record', value: { type: 'tool_call', subtype: 'started', call_id: 'call-1', tool_call: { shellToolCall: { args: { command: 'git status' } } } } };
+      yield { kind: 'record', value: { type: 'assistant', message: { content: [{ type: 'text', text: 'Committed the remaining work.' }] } } };
+      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'ignored' } };
+    },
+  });
+  const provider = new CursorAgentProvider({ protocol });
+  await provider.initialize({ model: 'cursor-agent:auto' });
+  const chunks = [];
+  for await (const chunk of provider.sendMessage('hello', undefined, undefined, undefined, process.cwd())) {
+    chunks.push(chunk);
+  }
+
+  expect(chunks.filter((chunk) => chunk.type === 'text')).toEqual([
+    { type: 'text', content: '> Auto routed to Grok 4.7\n\nCommitted the remaining work.' },
+  ]);
 });
 
 describe('HeadlessCliAgentProvider MCP delivery count', () => {

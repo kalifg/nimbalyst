@@ -159,6 +159,11 @@ export class HeadlessAgentRawParser implements IRawMessageParser {
       return parseItemCompleted(record.item, msg);
     }
 
+    if (this.kind === 'cursor-agent') {
+      const taskDescriptors = parseCursorTaskToolCall(record, msg);
+      if (taskDescriptors) return taskDescriptors;
+    }
+
     const events = this.kind === 'grok-build'
       // The workspace path only matters for absolutizing tool arguments at
       // stream time; by the time a raw message is re-parsed the path is
@@ -168,6 +173,57 @@ export class HeadlessAgentRawParser implements IRawMessageParser {
 
     return events.flatMap((event) => projectEvent(event, msg));
   }
+}
+
+/**
+ * Cursor's Task tool is a real subagent. Treating it as a generic tool hides
+ * the type, prompt, selected model, and result even though stream-json carries
+ * all of them under `taskToolCall`.
+ */
+function parseCursorTaskToolCall(
+  record: Record<string, unknown>,
+  msg: RawMessage,
+): CanonicalEventDescriptor[] | null {
+  if (record.type !== 'tool_call') return null;
+  const toolCall = asRecord(record.tool_call);
+  const task = asRecord(toolCall?.taskToolCall);
+  if (!task) return null;
+
+  const id = typeof record.call_id === 'string'
+    ? record.call_id
+    : typeof toolCall?.toolCallId === 'string' ? toolCall.toolCallId : '';
+  if (!id) return [];
+
+  const args = asRecord(task.args) ?? {};
+  if (record.subtype === 'started') {
+    return [{
+      type: 'subagent_started',
+      subagentId: id,
+      agentType: readString(args.subagentType) ?? readString(args.subagent_type) ?? 'Subagent',
+      prompt: readString(args.prompt) ?? readString(args.description) ?? '',
+      model: readString(args.model) ?? null,
+      isBackground: false,
+      createdAt: msg.createdAt,
+    }];
+  }
+
+  if (record.subtype !== 'completed') return [];
+  const taskResult = asRecord(task.result);
+  const result = asRecord(taskResult?.result);
+  const success = asRecord(result?.success);
+  const error = asRecord(result?.error);
+  const resultSummary = readString(success?.resultSuffix)
+    ?? readString(success?.result_suffix)
+    ?? readString(error?.error)
+    ?? (success ? 'Subagent completed.' : 'Subagent ended without a result.');
+
+  return [{
+    type: 'subagent_completed',
+    subagentId: id,
+    status: 'completed',
+    resultSummary,
+    model: readString(args.model) ?? null,
+  }];
 }
 
 /**
@@ -304,4 +360,14 @@ function safeStringify(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function readString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }

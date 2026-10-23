@@ -9,6 +9,7 @@
  */
 
 import { CursorAgentProtocol } from '../protocols/CursorAgentProtocol';
+import { cursorContextWindowFromDisplayName } from '../protocols/headless/CursorAgentRecordMapper';
 import { DEFAULT_MODELS } from '../../modelConstants';
 import type { AIModel, AIProviderType } from '../types';
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
@@ -51,6 +52,7 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
   private static shellEnvironmentLoader: (() => Record<string, string> | null) | null = null;
   private static enhancedPathLoader: (() => string) | null = null;
   private static cursorPathLoader: (() => string | null) | null = null;
+  private static mcpEndpointDescriptorPathLoader: (() => string) | null = null;
 
   constructor(deps?: { protocol?: CursorAgentProtocol }) {
     super(CursorAgentProvider.loaders());
@@ -63,6 +65,7 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
       shellEnvironmentLoader: CursorAgentProvider.shellEnvironmentLoader,
       enhancedPathLoader: CursorAgentProvider.enhancedPathLoader,
       executablePathLoader: CursorAgentProvider.cursorPathLoader,
+      mcpEndpointDescriptorPathLoader: CursorAgentProvider.mcpEndpointDescriptorPathLoader,
     };
   }
 
@@ -107,6 +110,10 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
     CursorAgentProvider.cursorPathLoader = loader;
   }
 
+  static setMcpEndpointDescriptorPathLoader(loader: (() => string) | null): void {
+    CursorAgentProvider.mcpEndpointDescriptorPathLoader = loader;
+  }
+
   /**
    * Cursor's catalog comes from `cursor-agent --list-models`, which reflects
    * the signed-in account's entitlements. Never hand-maintain this list — the
@@ -129,11 +136,15 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
       });
       const models = parseCursorModelList(output);
       if (models.length > 0) {
-        return models.map(({ id, name }) => ({
-          id: `cursor-agent:${id}`,
-          name,
-          provider: 'cursor-agent' as AIProviderType,
-        }));
+        return models.map(({ id, name }) => {
+          const contextWindow = cursorContextWindowFromDisplayName(name);
+          return {
+            id: `cursor-agent:${id}`,
+            name,
+            provider: 'cursor-agent' as AIProviderType,
+            ...(contextWindow === undefined ? {} : { contextWindow }),
+          };
+        });
       }
     } catch {
       // CLI missing or not logged in -- fall through to the default.

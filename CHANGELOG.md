@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Cmd+Option+L jumps to the next session waiting on you (an open question or unread result), cycling through them.
+- Cursor Agent sessions can use Nimbalyst tools and update their session phase.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Cursor Agent shows how full the context window is when the model name states its size.
 - Creating a session from iPhone or iPad no longer fails with "The desktop did not confirm session creation" when the computer uses the SQLite database; the desktop sent the session's naming flag as a number, and the phone skipped the session as unreadable
 - Links, files, and folders opened from WSL now fall back to Windows when no Linux handler works; executable files are revealed instead of launched.
 - A session that finishes while left selected in a project you switched away from, or in a window in the background, now shows as unread until you click it, instead of counting as already viewed.
@@ -121,6 +123,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Cursor Agent shows how full the context window is when the model name states its size.
+- Cursor Agent replies show only the final answer instead of every step's narration, and its subagents appear in the transcript.
+- Quick Open stops indexing a folder after 200,000 files so a home-sized workspace stays usable.
+- A running commit is no longer interrupted by a follow-up from a coordinating session.
 - Charts whose x column holds plain dates such as 2026-08-31 show one label per row, like "Aug 31", instead of weekday ticks that missed the rows.
 - Decision blocks in the local wiki browser view no longer stay on "Loading answer status...", and votes on a decision block typed by hand into a team page are kept after a reload.
 - In shared documents, a collaborator's cursor label shows their name, or their email when no name is set, instead of an internal member ID such as `member-live-...`.

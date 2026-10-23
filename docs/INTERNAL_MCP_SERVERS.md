@@ -6,6 +6,18 @@ This document explains how Nimbalyst implements internal MCP (Model Context Prot
 
 Nimbalyst runs MCP servers **inside the Electron main process** to provide AI capabilities without requiring external server processes. These servers use HTTP with Server-Sent Events (SSE) transport, listening only on localhost.
 
+Claude and Codex receive these endpoints directly in their per-session provider
+configuration. Cursor Agent has no inline MCP-config flag, so Nimbalyst writes a
+private per-session Cursor plugin outside the workspace. Its stdio proxy reads
+the live bearer from `mcp-endpoint.json` and forwards to the same session-scoped
+loopback endpoints; neither the bearer nor resolved MCP credentials are written
+to the workspace or Cursor's shared home config. The CLI ignores plugin rules,
+so the proxy for the core `nimbalyst` server returns the Nimbalyst system prompt
+as its `initialize` instructions. cursor-agent fails any MCP call after 60s, so
+that proxy answers a still-pending `AskUserQuestion` or `PromptForUserInput`
+at 50s and cancels it upstream; the question stays open and its answer resumes
+the session. A commit proposal has no such path and is cancelled at 60s.
+
 ### Consolidated topology (one port, many endpoints)
 
 A **single unified internal HTTP server** (`httpServer.ts`) hosts every first-party endpoint on one port and one bearer token (Issue #146). Each endpoint is its own `config[name]` to the agent (the SDK namespaces tools by config-key, so `mcp__<server>__<tool>`), with its own load policy. The single source of truth for the layout is `packages/runtime/src/ai/server/services/mcpTopology.ts`; registration is in `McpConfigService.getMcpServersConfig`.

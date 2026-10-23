@@ -170,7 +170,12 @@ import {
 import { cliManager } from './services/CLIManager';
 import { initEnhancedPath, getEnhancedPath, getShellEnvironment } from './services/shellEnvironment';
 import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState, getActiveExtensionShortNames } from './mcp/httpServer';
-import { writeMcpEndpointDescriptor, removeMcpEndpointDescriptor, type EndpointWorkspace } from './mcp/mcpEndpointDescriptor';
+import {
+  getMcpEndpointDescriptorPath,
+  writeMcpEndpointDescriptor,
+  removeMcpEndpointDescriptor,
+  type EndpointWorkspace,
+} from './mcp/mcpEndpointDescriptor';
 import {
   WorkspaceBackendLifecycle,
   getDefaultBackendModuleLifecycleDeps,
@@ -2109,6 +2114,7 @@ app.whenReady().then(async () => {
     CursorAgentProvider.setMCPConfigLoader(
         (workspacePath?: string) => syncHeadlessAgentMcpConfig('cursor-agent', MCP_PROVIDER_IDS.CURSOR, 'Cursor', workspacePath),
     );
+    CursorAgentProvider.setMcpEndpointDescriptorPathLoader(getMcpEndpointDescriptorPath);
 
     // Claude CLI (subscription) launcher shares the Claude Agent MCP filter —
     // the genuine CLI hits the identical MCP handlers as the SDK path (NIM-806).

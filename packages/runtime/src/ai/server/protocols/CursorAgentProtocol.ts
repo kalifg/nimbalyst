@@ -26,7 +26,8 @@ import {
   runHeadlessNdjson,
   HeadlessNdjsonExitError,
 } from './headless/HeadlessNdjsonProcess';
-import { mapCursorRecord } from './headless/CursorAgentRecordMapper';
+import { cursorContextWindowFromDisplayName, mapCursorRecord } from './headless/CursorAgentRecordMapper';
+import { writeCursorAgentPlugin } from './headless/CursorAgentPlugin';
 import { buildDocumentAttachmentPromptText } from '../providers/codex/documentAttachmentPrompt';
 import type {
   AgentProtocol,
@@ -43,6 +44,8 @@ const PLATFORM = 'cursor-agent-headless';
 interface CursorSessionRaw extends Record<string, unknown> {
   workspacePath: string;
   model?: string;
+  pluginPath?: string;
+  deliveredMcpServerCount: number;
 }
 
 export interface CursorAgentProtocolDeps {
@@ -82,18 +85,22 @@ export class CursorAgentProtocol implements AgentProtocol {
       cwd: options.workspacePath,
       env: this.processEnv ?? undefined,
     });
+    const raw = await this.buildSessionRaw(options);
     return {
       id,
       platform: PLATFORM,
-      raw: { workspacePath: options.workspacePath, model: options.model } satisfies CursorSessionRaw,
+      raw,
+      deliveredMcpServerCount: raw.deliveredMcpServerCount,
     };
   }
 
   async resumeSession(sessionId: string, options: SessionOptions): Promise<ProtocolSession> {
+    const raw = await this.buildSessionRaw(options);
     return {
       id: sessionId,
       platform: PLATFORM,
-      raw: { workspacePath: options.workspacePath, model: options.model } satisfies CursorSessionRaw,
+      raw,
+      deliveredMcpServerCount: raw.deliveredMcpServerCount,
     };
   }
 
@@ -111,6 +118,7 @@ export class CursorAgentProtocol implements AgentProtocol {
     const args = this.buildArgs(session, raw, await buildPromptWithAttachments(message));
 
     let sawResult = false;
+    let modelDisplayName: string | undefined;
     try {
       for await (const item of this.runNdjson({
         command: this.cursorPath,
@@ -122,8 +130,17 @@ export class CursorAgentProtocol implements AgentProtocol {
         if (item.kind === 'garbage') continue;
         yield { type: 'raw_event', metadata: { rawEvent: item.value } };
 
+        if (item.value.type === 'system' && item.value.subtype === 'init' && typeof item.value.model === 'string') {
+          modelDisplayName = item.value.model;
+        }
+
         for (const event of mapCursorRecord(item.value)) {
-          if (event.type === 'complete') sawResult = true;
+          if (event.type === 'complete') {
+            sawResult = true;
+            const contextWindow = cursorContextWindowFromDisplayName(modelDisplayName);
+            yield contextWindow === undefined ? event : { ...event, contextWindow };
+            continue;
+          }
           yield event;
         }
       }
@@ -159,6 +176,9 @@ export class CursorAgentProtocol implements AgentProtocol {
     // Stored model ids are namespaced (`cursor-agent:auto`); the CLI wants the
     // bare id.
     if (raw.model) args.push('--model', stripProviderNamespace(raw.model));
+    if (raw.pluginPath) {
+      args.push('--plugin-dir', raw.pluginPath, '--approve-mcps');
+    }
     // `--print` already grants write and shell access with no approval event
     // to intercept (measured: a run without `--force` still edited the file).
     // `--force` makes that explicit rather than leaving it implicit, and
@@ -168,6 +188,28 @@ export class CursorAgentProtocol implements AgentProtocol {
     // The prompt is positional; leading dashes must never become CLI options.
     args.push('--', prompt);
     return args;
+  }
+
+  private async buildSessionRaw(options: SessionOptions): Promise<CursorSessionRaw> {
+    const nimbalystSessionId = options.raw?.nimbalystSessionId;
+    const endpointDescriptorPath = options.raw?.mcpEndpointDescriptorPath;
+    const plugin = typeof nimbalystSessionId === 'string'
+      && typeof endpointDescriptorPath === 'string'
+      && options.systemPrompt
+      && options.mcpServers
+      ? await writeCursorAgentPlugin({
+          nimbalystSessionId,
+          systemPrompt: options.systemPrompt,
+          mcpServers: options.mcpServers,
+          endpointDescriptorPath,
+        })
+      : null;
+    return {
+      workspacePath: options.workspacePath,
+      model: options.model,
+      pluginPath: plugin?.pluginPath,
+      deliveredMcpServerCount: plugin?.deliveredMcpServerCount ?? 0,
+    };
   }
 }
 

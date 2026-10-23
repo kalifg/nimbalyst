@@ -67,7 +67,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - OpenAI Codex over ACP
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
-- Cursor Agent
+- Cursor Agent, with Nimbalyst tools and session metadata delivered through an isolated per-session plugin
 - Gemini via Google Antigravity (Connect-RPC over the user's Antigravity login; reports no usage numbers, so context and cost display as unavailable rather than guessed)
 - OpenCode, with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
 
