@@ -33,6 +33,14 @@ async function fixture() {
 }
 
 describe('approved local build startup', () => {
+  it('does not launch a competing legacy installer in a managed build', async () => {
+    const f = await fixture();
+    await writeFile(join(f.state, 'approved-install.sha256'), f.digest);
+    expect(await handOffApprovedLocalBuild({ ...f.options, coordinatedUpdate: true })).toBe(false);
+    expect(f.launchInstaller).not.toHaveBeenCalled();
+    expect(await readFile(join(f.state, 'approved-install.sha256'), 'utf8')).toBe(f.digest);
+  });
+
   it('leaves unapproved builds alone and consumes approval only once', async () => {
     const f = await fixture();
     expect(await handOffApprovedLocalBuild(f.options)).toBe(false);

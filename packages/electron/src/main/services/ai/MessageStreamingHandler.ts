@@ -1,3 +1,4 @@
+import { withLocalModWork } from '../localModHandoff';
 import { claimExternalSessionForLocalExecution } from '../externalSessions/ExternalSessionService';
 import { warnIfUnpublished } from '@nimbalyst/runtime/sync/pushOutcome';
 import type { SessionChange } from '@nimbalyst/runtime/sync/types';
@@ -363,8 +364,8 @@ export class MessageStreamingHandler {
     installScopedProviderListener(this.providerListeners, provider, event, listener);
   }
 
-  handle: SendMessageHandler = async (
-    event,
+  handle: SendMessageHandler = withLocalModWork(async (
+    event: Electron.IpcMainInvokeEvent,
     message: string,
     documentContext?: DocumentContext,
     sessionId?: string,
@@ -2965,7 +2966,7 @@ export class MessageStreamingHandler {
       // covered by the session-level sweep in `GitOperationLogService`.
       await gitActivityBridge.interruptOutstanding();
     }
-  };
+  });
 
   private async disableParentNotificationsAfterDirectTakeover(session: SessionData): Promise<void> {
     await disableParentNotificationsAfterDirectTakeover(session);

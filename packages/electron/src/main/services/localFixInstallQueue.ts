@@ -11,6 +11,7 @@ interface LocalBuildOptions {
   platform: string;
   executablePath: string;
   pid: number;
+  coordinatedUpdate?: boolean;
   launchInstaller?: (installer: string, pid: number) => Promise<void>;
 }
 
@@ -28,6 +29,7 @@ async function launchAfterExit(installer: string, pid: number): Promise<void> {
 }
 
 export async function handOffApprovedLocalBuild(options: LocalBuildOptions): Promise<boolean> {
+  if (options.coordinatedUpdate) return false;
   const { home, stateDirectory, packaged, platform, executablePath, pid } = options;
   if (!packaged || platform !== 'darwin'
     || executablePath !== join(home, 'Applications/Nimbalyst.app/Contents/MacOS/Nimbalyst')) return false;

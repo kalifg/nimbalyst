@@ -6,6 +6,7 @@
  */
 
 import React from 'react';
+import { LocalModQueueDialog } from '../components/LocalModQueue/LocalModQueueDialog';
 import { registerDialog } from '../contexts/DialogContext';
 import type { DialogConfig } from '../contexts/DialogContext.types';
 import { KeyboardShortcutsDialog } from '../components/KeyboardShortcutsDialog/KeyboardShortcutsDialog';
@@ -140,6 +141,7 @@ function ShareDialogWrapper({
 
 // Register all simple dialogs
 export function registerSimpleDialogs() {
+  registerDialog({ id: DIALOG_IDS.LOCAL_MOD_QUEUE, group: 'settings', component: LocalModQueueDialog, priority: 200 });
   registerDialog<KeyboardShortcutsData>({
     id: DIALOG_IDS.KEYBOARD_SHORTCUTS,
     group: 'help',
