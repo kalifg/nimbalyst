@@ -10,7 +10,6 @@ import { BaseAgentProvider } from '../BaseAgentProvider';
 import { GrokBuildProvider } from '../GrokBuildProvider';
 import { CursorAgentProvider } from '../CursorAgentProvider';
 import { CURSOR_INLINE_DOCUMENT_BUDGET, CursorAgentProtocol } from '../../protocols/CursorAgentProtocol';
-import { AISessionsRepository } from '../../../../storage/repositories/AISessionsRepository';
 
 function protocolWithDelivery(
   deliveredMcpServerCount?: number,
@@ -190,9 +189,6 @@ it('reports the latest prompt as context fill and the window the model name stat
   BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
   CursorAgentProvider.setCursorPathLoader(() => process.execPath);
   CursorAgentProvider.setMCPConfigLoader(async () => ({}));
-  vi.spyOn(AISessionsRepository, 'get').mockResolvedValue({
-    metadata: { phase: 'implementing' },
-  } as any);
   const protocol = new CursorAgentProtocol({
     createChat: async () => 'cursor-session',
     runNdjson: async function* () {
@@ -249,42 +245,6 @@ it('keeps the Cursor reply as the text after the last tool', async () => {
   expect(chunks.filter((chunk) => chunk.type === 'text')).toEqual([
     { type: 'text', content: '> Auto routed to Grok 4.7\n\nCommitted the remaining work.' },
   ]);
-});
-
-it('puts a new Cursor session in planning when the model has not set a phase', async () => {
-  BaseAgentProvider.setTrustChecker(() => ({ trusted: true, mode: 'allow-all' }));
-  CursorAgentProvider.setCursorPathLoader(() => process.execPath);
-  CursorAgentProvider.setMCPConfigLoader(async () => ({}));
-  vi.spyOn(AISessionsRepository, 'get').mockResolvedValue({
-    hasBeenNamed: false,
-    metadata: {},
-  } as any);
-  const updateMetadata = vi.spyOn(AISessionsRepository, 'updateMetadata').mockResolvedValue(undefined);
-  const protocol = new CursorAgentProtocol({
-    createChat: async () => 'cursor-session',
-    runNdjson: async function* () {
-      yield { kind: 'record', value: { type: 'result', subtype: 'success', result: 'done' } };
-    },
-  });
-  const provider = new CursorAgentProvider({ protocol });
-  const updates: unknown[] = [];
-  provider.on('session:metadata-updated', (event) => updates.push(event));
-  await provider.initialize({ model: 'cursor-agent:auto' });
-  for await (const _chunk of provider.sendMessage(
-    'hello',
-    undefined,
-    'nimbalyst-session',
-    undefined,
-    process.cwd(),
-  )) { /* drain */ }
-
-  expect(updateMetadata).toHaveBeenCalledWith('nimbalyst-session', {
-    metadata: { phase: 'planning' },
-  });
-  expect(updates).toEqual([{
-    sessionId: 'nimbalyst-session',
-    metadata: { phase: 'planning' },
-  }]);
 });
 
 describe('HeadlessCliAgentProvider MCP delivery count', () => {

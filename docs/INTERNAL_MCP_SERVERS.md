@@ -11,7 +11,12 @@ configuration. Cursor Agent has no inline MCP-config flag, so Nimbalyst writes a
 private per-session Cursor plugin outside the workspace. Its stdio proxy reads
 the live bearer from `mcp-endpoint.json` and forwards to the same session-scoped
 loopback endpoints; neither the bearer nor resolved MCP credentials are written
-to the workspace or Cursor's shared home config.
+to the workspace or Cursor's shared home config. The CLI ignores plugin rules,
+so the proxy for the core `nimbalyst` server returns the Nimbalyst system prompt
+as its `initialize` instructions. cursor-agent fails any MCP call after 60s, so
+that proxy answers a still-pending `AskUserQuestion` or `PromptForUserInput`
+at 50s and cancels it upstream; the question stays open and its answer resumes
+the session. A commit proposal has no such path and is cancelled at 60s.
 
 ### Consolidated topology (one port, many endpoints)
 

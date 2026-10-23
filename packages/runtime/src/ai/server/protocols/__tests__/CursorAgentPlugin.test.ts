@@ -1,23 +1,134 @@
 // @vitest-environment node
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MCPServerConfig } from '../ProtocolInterface';
 import { writeCursorAgentPlugin } from '../headless/CursorAgentPlugin';
 
-const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+async function tempDir(prefix: string): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), prefix));
+  cleanups.push(() => rm(path, { recursive: true, force: true }));
+  return path;
+}
+
+interface JsonRpc {
+  jsonrpc: '2.0';
+  id?: number | string;
+  method?: string;
+  params?: any;
+  result?: any;
+  error?: any;
+}
+
+/** A Nimbalyst endpoint stand-in. `respond` returns undefined to leave a call pending. */
+async function startEndpoint(respond: (message: JsonRpc) => JsonRpc | undefined) {
+  const received: Array<{ url: string; authorization: string; message: JsonRpc }> = [];
+  const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const message = JSON.parse(body) as JsonRpc;
+    received.push({
+      url: request.url ?? '',
+      authorization: String(request.headers.authorization ?? ''),
+      message,
+    });
+    if (message.id === undefined) {
+      response.statusCode = 202;
+      response.end();
+      return;
+    }
+    const reply = respond(message);
+    if (!reply) return;
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify(reply));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return { port: (server.address() as { port: number }).port, received };
+}
+
+const initializeResult = (instructions?: string) => ({
+  protocolVersion: '2025-03-26',
+  capabilities: { tools: {} },
+  serverInfo: { name: 'nimbalyst', version: '1' },
+  ...(instructions ? { instructions } : {}),
+});
+
+async function startProxy(options: { port: number; systemPrompt: string; releaseAfterMs?: number }) {
+  const tempRoot = await tempDir('cursor-proxy-test-');
+  const descriptorPath = join(tempRoot, 'mcp-endpoint.json');
+  await writeFile(descriptorPath, JSON.stringify({ pid: process.pid, port: options.port, token: 'live-secret' }));
+  const plugin = await writeCursorAgentPlugin({
+    nimbalystSessionId: 'session-123',
+    systemPrompt: options.systemPrompt,
+    endpointDescriptorPath: descriptorPath,
+    nodeExecutable: process.execPath,
+    tempRoot,
+    releaseAfterMs: options.releaseAfterMs,
+    mcpServers: {
+      nimbalyst: {
+        type: 'http',
+        url: `http://127.0.0.1:${options.port}/mcp/core?workspacePath=%2Frepo&sessionId=session-123`,
+      } as unknown as MCPServerConfig,
+    },
+  });
+  const entry = JSON.parse(await readFile(join(plugin!.pluginPath, 'mcp.json'), 'utf8')).mcpServers.nimbalyst;
+  const expand = (value: string) => value.replace('${CURSOR_PLUGIN_ROOT}', plugin!.pluginPath);
+  const env = Object.fromEntries(
+    Object.entries(entry.env as Record<string, string>).map(([key, value]) => [key, expand(value)]),
+  );
+  const child: ChildProcessWithoutNullStreams = spawn(entry.command, entry.args.map(expand), {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  cleanups.push(() => {
+    child.kill();
+  });
+  const replies: JsonRpc[] = [];
+  const waiters: Array<() => void> = [];
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    replies.push(JSON.parse(line));
+    waiters.splice(0).forEach((wake) => wake());
+  });
+  const write = (message: JsonRpc) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const replyTo = async (id: number) => {
+    for (;;) {
+      const reply = replies.find((item) => item.id === id);
+      if (reply) return reply;
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  const initialize = async () => {
+    write({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'cursor', version: '1' } },
+    });
+    const reply = await replyTo(1);
+    write({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    return reply;
+  };
+  return { child, exited, write, replyTo, initialize, replies };
+}
 
 describe('writeCursorAgentPlugin', () => {
   it('delivers first-party servers without persisting their bearer token or HTTP URL', async () => {
-    const tempRoot = await mkdtemp(join(tmpdir(), 'cursor-plugin-test-'));
-    tempDirs.push(tempRoot);
+    const tempRoot = await tempDir('cursor-plugin-test-');
     const result = await writeCursorAgentPlugin({
       nimbalystSessionId: 'session-123',
       systemPrompt: 'Call update_session_meta.',
@@ -46,30 +157,26 @@ describe('writeCursorAgentPlugin', () => {
     expect(Object.keys(mcp.mcpServers)).toEqual(['nimbalyst', 'nimbalyst-host']);
     expect(mcpText).not.toContain('secret-value');
     expect(mcpText).not.toContain('http://');
-    expect(mcp.mcpServers.nimbalyst.args).toEqual([
+    expect(mcp.mcpServers['nimbalyst-host'].args).toEqual([
       '${CURSOR_PLUGIN_ROOT}/nimbalyst-mcp-proxy.mjs',
       '3456',
-      '/mcp/core',
+      '/mcp/host',
       '?workspacePath=%2Frepo&sessionId=session-123',
     ]);
-    expect(mcp.mcpServers.nimbalyst.env).toEqual({
-      ELECTRON_RUN_AS_NODE: '1',
-      NIMBALYST_MCP_ENDPOINT_DESCRIPTOR: '/private/app/mcp-endpoint.json',
-    });
-    expect(await readFile(join(pluginPath, 'rules', 'nimbalyst.mdc'), 'utf8'))
-      .toContain('alwaysApply: true');
-    expect((await stat(join(pluginPath, 'nimbalyst-mcp-proxy.mjs'))).mode & 0o777)
-      .toBe(0o700);
+    // Only the core server carries the host prompt, so the model reads it once.
+    expect(mcp.mcpServers['nimbalyst-host'].env.NIMBALYST_MCP_INSTRUCTIONS_FILE).toBeUndefined();
+    expect(mcp.mcpServers.nimbalyst.env.NIMBALYST_MCP_INSTRUCTIONS_FILE)
+      .toBe('${CURSOR_PLUGIN_ROOT}/instructions.md');
+    expect(await readFile(join(pluginPath, 'instructions.md'), 'utf8')).toBe('Call update_session_meta.\n');
+    expect((await stat(join(pluginPath, 'nimbalyst-mcp-proxy.mjs'))).mode & 0o777).toBe(0o700);
   });
 
   it('refuses similarly named non-loopback servers', async () => {
-    const tempRoot = await mkdtemp(join(tmpdir(), 'cursor-plugin-test-'));
-    tempDirs.push(tempRoot);
     const result = await writeCursorAgentPlugin({
       nimbalystSessionId: 'session-123',
       systemPrompt: 'Host instructions',
       endpointDescriptorPath: '/private/app/mcp-endpoint.json',
-      tempRoot,
+      tempRoot: await tempDir('cursor-plugin-test-'),
       mcpServers: {
         'nimbalyst-host': {
           type: 'http',
@@ -79,62 +186,62 @@ describe('writeCursorAgentPlugin', () => {
     });
     expect(result).toBeNull();
   });
+});
 
-  it('reads the live bearer from the descriptor and preserves session routing', async () => {
-    const tempRoot = await mkdtemp(join(tmpdir(), 'cursor-proxy-test-'));
-    tempDirs.push(tempRoot);
-    const descriptorPath = join(tempRoot, 'mcp-endpoint.json');
-    let observedAuthorization = '';
-    let observedUrl = '';
-    const server = createServer(async (request, response) => {
-      observedAuthorization = String(request.headers.authorization ?? '');
-      observedUrl = request.url ?? '';
-      for await (const _chunk of request) { /* drain */ }
-      response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'test', version: '1' } },
-      }));
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as { port: number }).port;
-    await writeFile(
-      descriptorPath,
-      JSON.stringify({ pid: process.pid, port, token: 'live-secret' }),
+describe('Cursor MCP proxy', () => {
+  it('reads the live bearer, keeps session routing, and hands Cursor the host prompt at initialize', async () => {
+    const endpoint = await startEndpoint((message) =>
+      message.method === 'initialize'
+        ? { jsonrpc: '2.0', id: message.id, result: initializeResult('Server notes.') }
+        : undefined,
     );
-    const plugin = await writeCursorAgentPlugin({
-      nimbalystSessionId: 'session-123',
-      systemPrompt: 'Host instructions',
-      endpointDescriptorPath: descriptorPath,
-      nodeExecutable: process.execPath,
-      tempRoot,
-      mcpServers: {
-        nimbalyst: {
-          type: 'http',
-          url: `http://127.0.0.1:${port}/mcp/core?workspacePath=%2Frepo&sessionId=session-123`,
-        } as unknown as MCPServerConfig,
-      },
+    const proxy = await startProxy({ port: endpoint.port, systemPrompt: 'Call update_session_meta first.' });
+
+    const reply = await proxy.initialize();
+
+    expect(reply.result.instructions).toBe('Call update_session_meta first.\n\nServer notes.');
+    expect(endpoint.received[0].authorization).toBe('Bearer live-secret');
+    expect(endpoint.received[0].url).toBe('/mcp/core?workspacePath=%2Frepo&sessionId=session-123');
+  });
+
+  it('releases a question Nimbalyst keeps open before Cursor times it out, without blocking other calls', async () => {
+    const endpoint = await startEndpoint((message) => {
+      if (message.method === 'initialize') return { jsonrpc: '2.0', id: message.id, result: initializeResult() };
+      if (message.params?.name === 'AskUserQuestion') return undefined;
+      return { jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'meta saved' }] } };
     });
-    const config = JSON.parse(await readFile(join(plugin!.pluginPath, 'mcp.json'), 'utf8'));
-    const entry = config.mcpServers.nimbalyst;
-    const child = spawn(entry.command, [
-      join(plugin!.pluginPath, 'nimbalyst-mcp-proxy.mjs'),
-      ...entry.args.slice(1),
-    ], { env: { ...process.env, ...entry.env }, stdio: ['pipe', 'pipe', 'pipe'] });
-    const output = new Promise<string>((resolve, reject) => {
-      child.stdout.once('data', (chunk) => resolve(String(chunk)));
-      child.once('error', reject);
-    });
-    child.stdin.end(`${JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
-    })}\n`);
-    await expect(output).resolves.toContain('"protocolVersion":"2025-03-26"');
-    expect(observedAuthorization).toBe('Bearer live-secret');
-    expect(observedUrl).toBe('/mcp/core?workspacePath=%2Frepo&sessionId=session-123');
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const proxy = await startProxy({ port: endpoint.port, systemPrompt: 'Prompt', releaseAfterMs: 300 });
+    await proxy.initialize();
+
+    proxy.write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'AskUserQuestion', arguments: {} } });
+    proxy.write({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'update_session_meta', arguments: {} } });
+
+    expect((await proxy.replyTo(3)).result.content[0].text).toBe('meta saved');
+    expect(proxy.replies.some((reply) => reply.id === 2)).toBe(false);
+    const released = await proxy.replyTo(2);
+    expect(released.error).toBeUndefined();
+    expect(released.result.content[0].text).toMatch(/End your turn now/);
+    await expect.poll(() =>
+      endpoint.received.find((item) => item.message.method === 'notifications/cancelled')?.message.params.requestId,
+    ).toBe(2);
+  });
+
+  it('cancels calls still in flight when Cursor exits, so a later answer resumes the session', async () => {
+    const endpoint = await startEndpoint((message) =>
+      message.method === 'initialize'
+        ? { jsonrpc: '2.0', id: message.id, result: initializeResult() }
+        : undefined,
+    );
+    const proxy = await startProxy({ port: endpoint.port, systemPrompt: 'Prompt' });
+    await proxy.initialize();
+    proxy.write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'PromptForUserInput', arguments: {} } });
+    await expect.poll(() => endpoint.received.some((item) => item.message.id === 2)).toBe(true);
+
+    proxy.child.stdin.end();
+    await proxy.exited;
+
+    expect(
+      endpoint.received.find((item) => item.message.method === 'notifications/cancelled')?.message.params.requestId,
+    ).toBe(2);
   });
 });

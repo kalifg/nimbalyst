@@ -230,11 +230,6 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
     return buildHeadlessChildEnvironment(this.getLoaders());
   }
 
-  /** Provider-specific host metadata that must exist before the turn starts. */
-  protected async applyInitialSessionMetadata(_sessionId?: string): Promise<void> {
-    // Most headless protocols rely entirely on update_session_meta.
-  }
-
   async *sendMessage(
     message: string,
     documentContext?: DocumentContext,
@@ -334,7 +329,6 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
       if (sessionId && session.id && session.id !== existingSessionId) {
         this.sessions.captureSessionId(sessionId, session.id);
       }
-      await this.applyInitialSessionMetadata(sessionId);
 
       this._initData = {
         // A protocol that can observe the agent's model wins over the one we
