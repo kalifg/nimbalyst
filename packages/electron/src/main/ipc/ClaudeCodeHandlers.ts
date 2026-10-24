@@ -9,7 +9,7 @@ import { AnalyticsService } from "../services/analytics/AnalyticsService.ts";
 import { shouldShowClaudeCodeWindowsWarning, dismissClaudeCodeWindowsWarning } from '../utils/store';
 import os from "os";
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
-import { accountConfigDirFor } from '../services/agentAccounts/accountConfigDir';
+import { accountConfigDirFor } from '../services/agentAccounts/accountLookup';
 
 // Use IPC component logger for this file
 const log = logger.ipc;

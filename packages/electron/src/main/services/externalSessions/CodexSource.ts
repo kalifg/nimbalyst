@@ -27,7 +27,7 @@ import type {
 
 export class CodexSource implements ExternalSessionSource {
   readonly providerId = "openai-codex" as const;
-  private readonly root: string;
+  readonly root: string;
   private readonly discovery = new BoundedDiscovery();
   private readonly headers = new AcceptedHeaderCache();
   private readonly titleScans = new Map<

@@ -2,25 +2,31 @@ import path from 'node:path';
 
 export const DEFAULT_ACCOUNT_ID = 'default';
 
-export const ACCOUNT_PROVIDERS = ['claude-code', 'openai-codex'] as const;
+export const ACCOUNT_PROVIDERS = ['claude-code', 'openai-codex', 'cursor-agent'] as const;
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
 
-/** The CLI setting that points a provider at one account's credentials and history. */
-export const ACCOUNT_ENV_VAR: Record<AccountProvider, 'CLAUDE_CONFIG_DIR' | 'CODEX_HOME'> = {
-  'claude-code': 'CLAUDE_CONFIG_DIR',
-  'openai-codex': 'CODEX_HOME',
+/**
+ * How a provider tells accounts apart. Claude and Codex keep each login in a CLI
+ * config directory. Cursor keeps its login in the OS keychain, which a directory
+ * cannot relocate, so an extra Cursor account is an API key held in secure storage.
+ */
+export const ACCOUNT_CREDENTIAL: Record<AccountProvider, 'config-dir' | 'api-key'> = {
+  'claude-code': 'config-dir',
+  'openai-codex': 'config-dir',
+  'cursor-agent': 'api-key',
 };
 
 export interface AgentAccount {
   id: string;
   provider: AccountProvider;
   label: string;
-  configDir: string;
+  /** Absolute CLI config directory; present exactly when the provider uses config directories. */
+  configDir?: string;
 }
 
 export type AccountResolution =
   | { kind: 'default' }
-  | { kind: 'account'; configDir: string }
+  | { kind: 'account'; account: AgentAccount }
   | { kind: 'missing'; accountId: string };
 
 export function isAccountProvider(provider: unknown): provider is AccountProvider {
@@ -36,27 +42,28 @@ export function normalizeAgentAccounts(raw: unknown): AgentAccount[] {
     const { id, provider, label, configDir } = entry as Record<string, unknown>;
     if (typeof id !== 'string' || !id.trim() || seen.has(id)) continue;
     if (!isAccountProvider(provider)) continue;
+    const accountLabel = typeof label === 'string' && label.trim() ? label.trim() : id;
+    if (ACCOUNT_CREDENTIAL[provider] === 'api-key') {
+      seen.add(id);
+      accounts.push({ id, provider, label: accountLabel });
+      continue;
+    }
     // A relative path would resolve against whatever cwd the CLI starts in.
     if (typeof configDir !== 'string' || !path.isAbsolute(configDir.trim())) continue;
     seen.add(id);
-    accounts.push({
-      id,
-      provider,
-      label: typeof label === 'string' && label.trim() ? label.trim() : id,
-      configDir: configDir.trim(),
-    });
+    accounts.push({ id, provider, label: accountLabel, configDir: configDir.trim() });
   }
   return accounts;
 }
 
-export function resolveAccountConfigDir(
+export function resolveAccount(
   accounts: readonly AgentAccount[],
   provider: AccountProvider,
   accountId: string | undefined,
 ): AccountResolution {
   if (!accountId || accountId === DEFAULT_ACCOUNT_ID) return { kind: 'default' };
   const account = accounts.find(candidate => candidate.id === accountId && candidate.provider === provider);
-  return account ? { kind: 'account', configDir: account.configDir } : { kind: 'missing', accountId };
+  return account ? { kind: 'account', account } : { kind: 'missing', accountId };
 }
 
 /** The slice of a project's AI overrides that decides the default agent. */

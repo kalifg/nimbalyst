@@ -543,6 +543,8 @@ export interface ProviderConfig {
   thinkingMode?: ThinkingMode;  // Extended thinking mode for Claude Agent (enabled/disabled)
   /** Config dir of the account this session runs under (Claude `CLAUDE_CONFIG_DIR`, Codex `CODEX_HOME`). Unset means the CLI's global login. */
   accountConfigDir?: string;
+  /** API key of the account this session runs under (Cursor); from secure storage, never the environment. */
+  accountApiKey?: string;
   responseFormat?: ProviderResponseFormat;  // Response format constraint (extension chat completions)
   skipLogging?: boolean;  // Skip message logging to DB (extension stateless completions)
 }

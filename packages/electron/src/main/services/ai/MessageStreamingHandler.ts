@@ -140,7 +140,7 @@ import type Store from 'electron-store';
 import type { AIService } from './AIService';
 import type { HooklessAgentFileWatcher } from './HooklessAgentFileWatcher';
 import type { WorkspaceFileAttributionMode } from '../WorkspaceFileAttributionPolicy';
-import { sessionAccountConfigDir } from '../agentAccounts/agentAccountService';
+import { sessionAccountRuntime } from '../agentAccounts/agentAccountService';
 import { claudeUsageService } from '../ClaudeUsageService';
 import {
   attributionModeForFileChangeFidelity,
@@ -619,12 +619,12 @@ export class MessageStreamingHandler {
       }
 
       const reinitEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
-      const reinitAccountConfigDir = await sessionAccountConfigDir(session, workspacePath);
+      const reinitAccountRuntime = await sessionAccountRuntime(session, workspacePath);
       const reinitConfig: any = {
         apiKey,
         maxTokens: (session.providerConfig as any)?.maxTokens,
         temperature: (session.providerConfig as any)?.temperature,
-        ...(reinitAccountConfigDir ? { accountConfigDir: reinitAccountConfigDir } : {}),
+        ...reinitAccountRuntime,
         // Effort level: explicit session value, else the app-wide default the
         // selector displays (Opus 4.6 adaptive reasoning).
         ...(reinitEffortLevel && { effortLevel: reinitEffortLevel }),
@@ -1333,12 +1333,12 @@ export class MessageStreamingHandler {
         // Refresh credentials every turn for all providers so key changes in settings apply immediately.
         const freshApiKey = this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
         const turnEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
-        const turnAccountConfigDir = await sessionAccountConfigDir(session, effectiveWorkspacePath);
+        const turnAccountRuntime = await sessionAccountRuntime(session, effectiveWorkspacePath);
         const turnConfig: any = {
           apiKey: freshApiKey,
           maxTokens: (session.providerConfig as any)?.maxTokens,
           temperature: (session.providerConfig as any)?.temperature,
-          ...(turnAccountConfigDir ? { accountConfigDir: turnAccountConfigDir } : {}),
+          ...turnAccountRuntime,
           ...(turnEffortLevel && { effortLevel: turnEffortLevel }),
         };
         const fullTurnModel = session.model || session.providerConfig?.model;

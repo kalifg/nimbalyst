@@ -314,6 +314,7 @@ export class ExternalSessionIngestor {
           imported: true,
           importedAt: Date.now(),
           externalSource: ref.providerId,
+          ...(ref.accountId ? { accountId: ref.accountId } : {}),
         },
         worktreeId: route.worktreeId,
         worktreePath: route.worktreeId ? ref.workspacePath : undefined,

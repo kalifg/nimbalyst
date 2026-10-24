@@ -202,7 +202,7 @@ vi.mock("../../../utils/store", () => ({
 }));
 
 vi.mock("../../agentAccounts/agentAccountService", () => ({
-  sessionAccountConfigDir: async () => undefined,
+  sessionAccountRuntime: async () => ({}),
 }));
 vi.mock("../../ClaudeUsageService", () => ({
   claudeUsageService: { setActiveAccountConfigDir: () => {} },

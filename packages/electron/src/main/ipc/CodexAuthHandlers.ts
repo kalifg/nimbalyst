@@ -11,7 +11,7 @@ import path from 'node:path';
 import { safeHandle } from '../utils/ipcRegistry';
 import { logger } from '../utils/logger';
 import { codexAuthService, codexAuthServiceFor, type CodexAuthStatus } from '../services/CodexAuthService';
-import { accountConfigDirFor } from '../services/agentAccounts/accountConfigDir';
+import { accountConfigDirFor } from '../services/agentAccounts/accountLookup';
 
 const log = logger.ipc;
 const CODEX_DOCS_URL = 'https://developers.openai.com/codex';

@@ -11,6 +11,12 @@ vi.mock('../../../utils/store', () => ({
   saveAgentAccounts: (next: unknown[]) => { accounts = next; },
   getDefaultAIModel: () => globalModel,
 }));
+const secrets = new Map<string, string>();
+vi.mock('../accountSecrets', () => ({
+  setAccountSecret: (id: string, secret: string) => { secrets.set(id, secret); },
+  getAccountSecret: (id: string) => secrets.get(id),
+  deleteAccountSecret: (id: string) => { secrets.delete(id); },
+}));
 vi.mock('../../../utils/aiSettingsMerge', () => ({
   getAIProviderOverridesWithWorktreeFallback: () => overrides,
 }));
@@ -18,12 +24,13 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { updateMetadata: (...args: unknown[]) => updateMetadata(...args) },
 }));
 
-import { accountConfigDirFor } from '../accountConfigDir';
+import { accountConfigDirFor } from '../accountLookup';
 import {
   addAgentAccount,
+  removeAgentAccount,
   ensureSessionAccount,
   resolveDefaultsForWorkspace,
-  sessionAccountConfigDir,
+  sessionAccountRuntime,
 } from '../agentAccountService';
 
 beforeEach(() => {
@@ -31,6 +38,7 @@ beforeEach(() => {
   globalModel = 'claude-code:opus-1m';
   overrides = undefined;
   updateMetadata.mockClear();
+  secrets.clear();
 });
 
 describe('addAgentAccount', () => {
@@ -56,6 +64,34 @@ describe('resolveDefaultsForWorkspace', () => {
   });
 });
 
+describe('Cursor API-key accounts', () => {
+  it('keeps the key in secure storage, not in the account list', () => {
+    const account = addAgentAccount({ provider: 'cursor-agent', label: 'Personal', apiKey: ' key_abc ' });
+
+    expect(accounts).toEqual([account]);
+    expect(JSON.stringify(accounts)).not.toContain('key_abc');
+    expect(secrets.get(account.id)).toBe('key_abc');
+  });
+
+  it('requires a key, and forgets it when the account is removed', () => {
+    expect(() => addAgentAccount({ provider: 'cursor-agent', label: 'Personal' })).toThrow(/API key is required/);
+    const account = addAgentAccount({ provider: 'cursor-agent', label: 'Personal', apiKey: 'key_abc' });
+    removeAgentAccount(account.id);
+    expect(accounts).toEqual([]);
+    expect(secrets.size).toBe(0);
+  });
+
+  it('hands a session its account key and fails clearly when the key is unavailable', async () => {
+    const account = addAgentAccount({ provider: 'cursor-agent', label: 'Personal', apiKey: 'key_abc' });
+    const session = { id: 's6', provider: 'cursor-agent', workspacePath: '/proj', providerConfig: { accountId: account.id } };
+
+    expect(await sessionAccountRuntime(session)).toEqual({ accountApiKey: 'key_abc' });
+
+    secrets.clear();
+    await expect(sessionAccountRuntime(session)).rejects.toThrow(/unavailable/);
+  });
+});
+
 describe('session accounts', () => {
   const work = { id: 'work', provider: 'claude-code', label: 'Work', configDir: '/Users/m/.claude-work' };
 
@@ -64,7 +100,7 @@ describe('session accounts', () => {
     overrides = { accountByProvider: { 'claude-code': 'work' } };
     const session = { id: 's1', provider: 'claude-code', workspacePath: '/proj', providerConfig: { maxTokens: 10 } };
 
-    expect(await sessionAccountConfigDir(session)).toBe(work.configDir);
+    expect((await sessionAccountRuntime(session)).accountConfigDir).toBe(work.configDir);
     expect(updateMetadata).toHaveBeenCalledWith('s1', { providerConfig: { maxTokens: 10, accountId: 'work' } });
   });
 
@@ -73,19 +109,19 @@ describe('session accounts', () => {
     overrides = { accountByProvider: { 'claude-code': 'other' } };
     const session = { id: 's2', provider: 'claude-code', workspacePath: '/proj', providerConfig: { accountId: 'work' } };
 
-    expect(await sessionAccountConfigDir(session)).toBe(work.configDir);
+    expect((await sessionAccountRuntime(session)).accountConfigDir).toBe(work.configDir);
     expect(updateMetadata).not.toHaveBeenCalled();
   });
 
   it('records the global login explicitly so a later project default cannot move the session', async () => {
     const session = { id: 's3', provider: 'claude-code', workspacePath: '/proj', providerConfig: undefined };
-    expect(await sessionAccountConfigDir(session)).toBeUndefined();
+    expect(await sessionAccountRuntime(session)).toEqual({});
     expect(updateMetadata).toHaveBeenCalledWith('s3', { providerConfig: { accountId: 'default' } });
   });
 
   it('fails a turn on a deleted account rather than using the global login', async () => {
     const session = { id: 's4', provider: 'claude-code', workspacePath: '/proj', providerConfig: { accountId: 'gone' } };
-    await expect(sessionAccountConfigDir(session)).rejects.toThrow(/no longer configured/);
+    await expect(sessionAccountRuntime(session)).rejects.toThrow(/no longer configured/);
   });
 
   it('leaves providers without accounts alone', async () => {

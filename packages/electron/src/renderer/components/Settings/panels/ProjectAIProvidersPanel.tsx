@@ -30,6 +30,7 @@ interface AgentAccount {
 const ACCOUNT_PROVIDERS: Array<{ id: string; name: string }> = [
   { id: 'claude-code', name: 'Claude Code account' },
   { id: 'openai-codex', name: 'Codex account' },
+  { id: 'cursor-agent', name: 'Cursor account' },
 ];
 
 interface GlobalProviderSettings {

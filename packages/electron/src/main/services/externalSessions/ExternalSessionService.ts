@@ -8,8 +8,8 @@ import { getSettingsService } from "../SettingsService";
 import { createWorktreeStore } from "../WorktreeStore";
 import { whenFirstUsable } from "../startupMaintenanceGate";
 import { logger } from "../../utils/logger";
-import { ClaudeCodeSource } from "./ClaudeCodeSource";
-import { CodexSource } from "./CodexSource";
+import { createAccountAwareSources } from "./accountSources";
+import { getAgentAccounts } from "../../utils/store";
 import { ExternalSessionPersistence } from "./ExternalSessionPersistence";
 import {
   ExternalSessionIngestor,
@@ -326,7 +326,7 @@ export function getExternalSessionService(): ExternalSessionService {
         }
       },
     });
-    const createSources = () => [new ClaudeCodeSource(), new CodexSource()];
+    const createSources = () => createAccountAwareSources(getAgentAccounts());
     const worktrees = createWorktreeStore(database);
     const getRoutes = async (): Promise<ExternalScope[]> => {
       const routes: ExternalScope[] = [];
