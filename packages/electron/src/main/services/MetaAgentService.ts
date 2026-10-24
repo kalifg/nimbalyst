@@ -16,7 +16,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
-import { getDefaultAIModel } from '../utils/store';
+import { resolveDefaultsForWorkspace } from './agentAccounts/agentAccountService';
 import { resolveStoredWorkspaceId, sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
   reserveChildSpawnCapacity,
@@ -514,7 +514,7 @@ export class MetaAgentService {
     // non-Claude parent (Gemini, OpenAI-Codex, LM Studio, etc.) spawning a child
     // via the meta-agent tools without an explicit model does NOT silently land
     // on the hardcoded Opus default and bill the user's Anthropic pool. Only fall
-    // through to getDefaultAIModel() / the last-resort default when the parent
+    // through to the project's default model / the last-resort default when the parent
     // session cannot be loaded (orphan call) or carries no usable provider+model.
     // An explicit args.provider/args.model still wins; that is what they are for.
     let parentProvider: string | null = null;
@@ -543,7 +543,7 @@ export class MetaAgentService {
 
     const defaultModel =
       parentModel
-      || normalizeStoredChildModelIdentifier(null, getDefaultAIModel())
+      || normalizeStoredChildModelIdentifier(null, resolveDefaultsForWorkspace(workspaceKey).model)
       || 'claude-code:opus';
     // For an explicit model, the model's own "provider:" prefix is
     // authoritative (e.g. a claude-code parent launching an

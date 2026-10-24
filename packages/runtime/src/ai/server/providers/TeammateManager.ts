@@ -136,6 +136,7 @@ export class TeammateManager {
 
   /** Captured from lead's sendMessage() for teammate spawning. */
   lastUsedCwd?: string;
+  lastUsedAccountConfigDir?: string;
   lastUsedSessionId?: string;
   lastUsedPermissionsPath?: string;
 
@@ -1453,6 +1454,7 @@ export class TeammateManager {
       },
       env: {
         ...baseEnv,
+        ...(this.lastUsedAccountConfigDir && { CLAUDE_CONFIG_DIR: this.lastUsedAccountConfigDir }),
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
         CLAUDE_CODE_ENABLE_TASKS: '1',
         CLAUDE_CODE_TEAM_NAME: teamName,

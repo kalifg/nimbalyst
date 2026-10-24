@@ -56,6 +56,9 @@ vi.mock('../../services/analytics/AnalyticsService.ts', () => ({
 vi.mock('../../utils/store', () => ({
   shouldShowClaudeCodeWindowsWarning: vi.fn(() => false),
   dismissClaudeCodeWindowsWarning: vi.fn(),
+  getAgentAccounts: () => [
+    { id: 'work', provider: 'claude-code', label: 'Work', configDir: "/Users/m/.claude-work's" },
+  ],
 }));
 
 import { registerClaudeCodeHandlers } from '../ClaudeCodeHandlers';
@@ -94,11 +97,35 @@ describe('claude-code:login opens the terminal in the project folder', () => {
     setPlatform(platform);
     for (const action of ['login', 'logout']) {
       mocks.spawn.mockClear();
-      await mocks.handlers.get(`claude-code:${action}`)!({}, '/project');
+      await mocks.handlers.get(`claude-code:${action}`)!({}, ...(action === 'login' ? ['/project'] : []));
       const [, args, options] = firstSpawnCall();
       expect(options.env).toMatchObject({ PATH: '/fake/path', DISABLE_AUTOUPDATER: '1', DISABLE_UPDATES: '1' });
       if (platform === 'darwin') expect(args[1]).toContain('env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1');
     }
+  });
+
+  describe('for an account', () => {
+    it.each(['login', 'logout'])('darwin: %s starts the CLI against the account config dir, shell-quoted', async (action) => {
+      setPlatform('darwin');
+      await mocks.handlers.get(`claude-code:${action}`)!({}, ...(action === 'login' ? [undefined, 'work'] : ['work']));
+
+      const [, cmdArgs, options] = firstSpawnCall();
+      expect(cmdArgs[1]).toContain(`env CLAUDE_CONFIG_DIR='/Users/m/.claude-work'\\\\''s' DISABLE_AUTOUPDATER=1`);
+      expect(options.env.CLAUDE_CONFIG_DIR).toBe("/Users/m/.claude-work's");
+    });
+
+    it('win32: login passes the account config dir through the spawn env', async () => {
+      setPlatform('win32');
+      await mocks.handlers.get('claude-code:login')!({}, undefined, 'work');
+
+      expect(firstSpawnCall()[2].env.CLAUDE_CONFIG_DIR).toBe("/Users/m/.claude-work's");
+    });
+
+    it('rejects a deleted account without opening a terminal on the global login', async () => {
+      setPlatform('darwin');
+      await expect(mocks.handlers.get('claude-code:login')!({}, undefined, 'gone')).rejects.toThrow(/no longer configured/);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    });
   });
 
   it('darwin: injects a cd into the project folder before launching the CLI', async () => {

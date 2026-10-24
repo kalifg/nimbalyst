@@ -67,6 +67,19 @@ class ClaudeUsageServiceImpl {
   private isSleeping: boolean = true;
   private inflightRefresh: Promise<ClaudeUsageData> | null = null;
   private claudeCodeVersion: string | null = null;
+  private activeAccountConfigDir: string | undefined;
+
+  /**
+   * Follow the account the latest Claude session runs under, so the meter reports
+   * the login that is spending the quota. Undefined is the CLI's global login.
+   */
+  setActiveAccountConfigDir(configDir: string | undefined): void {
+    if (configDir === this.activeAccountConfigDir) return;
+    this.activeAccountConfigDir = configDir;
+    this.cachedUsage = null;
+    // A refresh already in flight was started for the previous account.
+    void (this.inflightRefresh ?? Promise.resolve()).catch(() => undefined).then(() => this.refresh());
+  }
 
   /**
    * Initialize the service. Does not start polling until activity is detected.
@@ -233,7 +246,12 @@ class ClaudeUsageServiceImpl {
       logger.main.warn('[ClaudeUsageService] Failed to read Claude settings environment:', error);
     }
 
-    return { ...process.env, ...shellEnv, ...settingsEnv };
+    return {
+      ...process.env,
+      ...shellEnv,
+      ...settingsEnv,
+      ...(this.activeAccountConfigDir && { CLAUDE_CONFIG_DIR: this.activeAccountConfigDir }),
+    };
   }
 
   private getAccessToken(env: ClaudeEnv): string | null {

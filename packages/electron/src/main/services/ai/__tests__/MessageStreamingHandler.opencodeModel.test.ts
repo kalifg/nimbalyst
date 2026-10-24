@@ -193,6 +193,12 @@ vi.mock("../../../utils/store", () => ({
   incrementCompletedSessionsWithTools: vi.fn(),
 }));
 
+vi.mock("../../agentAccounts/agentAccountService", () => ({
+  sessionAccountConfigDir: async () => undefined,
+}));
+vi.mock("../../ClaudeUsageService", () => ({
+  claudeUsageService: { setActiveAccountConfigDir: () => {} },
+}));
 vi.mock("../childSessionTakeover", () => ({
   disableParentNotificationsAfterDirectTakeover: vi.fn(),
 }));
@@ -281,7 +287,7 @@ async function runTurn(options: {
     },
     getSettingsStore: vi.fn(),
     getApiKeyForProvider: vi.fn(() => undefined),
-    buildClaudeCodeRuntimeConfig: vi.fn(),
+    buildClaudeCodeRuntimeConfig: vi.fn(async () => ({})),
     tryDispatchNextQueuedPrompt: vi.fn(async () => false),
     requestQueueDrive: vi.fn(),
     createToolHandler: vi.fn(() => vi.fn()),

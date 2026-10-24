@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Claude Code and Codex can use several logins at once: add accounts in the provider settings, then pick the account and default model for each project's new sessions.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

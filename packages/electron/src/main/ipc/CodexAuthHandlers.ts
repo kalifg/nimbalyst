@@ -10,7 +10,8 @@ import { systemShell } from '../utils/systemShell';
 import path from 'node:path';
 import { safeHandle } from '../utils/ipcRegistry';
 import { logger } from '../utils/logger';
-import { codexAuthService, type CodexAuthStatus } from '../services/CodexAuthService';
+import { codexAuthService, codexAuthServiceFor, type CodexAuthStatus } from '../services/CodexAuthService';
+import { accountConfigDirFor } from '../services/agentAccounts/accountConfigDir';
 
 const log = logger.ipc;
 const CODEX_DOCS_URL = 'https://developers.openai.com/codex';
@@ -23,6 +24,11 @@ interface CheckLoginResult {
   planType: string | null;
   message: string;
   error?: string;
+}
+
+/** Auth service for one account (a deleted account throws); the global login when none is given. */
+function authFor(accountId: string | undefined) {
+  return codexAuthServiceFor(accountConfigDirFor('openai-codex', accountId));
 }
 
 function toCheckLoginResult(status: CodexAuthStatus): CheckLoginResult {
@@ -57,9 +63,9 @@ export function registerCodexAuthHandlers(): void {
     return codexAuthService.setupWindowsSandbox(mode, workspacePath);
   });
 
-  safeHandle('openai-codex:check-login', async (): Promise<CheckLoginResult> => {
+  safeHandle('openai-codex:check-login', async (_event, accountId?: string): Promise<CheckLoginResult> => {
     try {
-      const status = await codexAuthService.getStatus();
+      const status = await authFor(accountId).getStatus();
       const result = toCheckLoginResult(status);
       // log.info('[CodexAuthHandlers] check-login:', { isLoggedIn: result.isLoggedIn, authMode: result.authMode });
       return result;
@@ -77,9 +83,9 @@ export function registerCodexAuthHandlers(): void {
     }
   });
 
-  safeHandle('openai-codex:login-chatgpt', async (): Promise<{ success: boolean; loginId?: string; error?: string }> => {
+  safeHandle('openai-codex:login-chatgpt', async (_event, accountId?: string): Promise<{ success: boolean; loginId?: string; error?: string }> => {
     try {
-      const started = await codexAuthService.startChatGptLogin();
+      const started = await authFor(accountId).startChatGptLogin();
       log.info('[CodexAuthHandlers] login-chatgpt: opening', { loginId: started.loginId });
       await systemShell.openExternal(started.authUrl);
       return { success: true, loginId: started.loginId };
@@ -89,9 +95,9 @@ export function registerCodexAuthHandlers(): void {
     }
   });
 
-  safeHandle('openai-codex:login-apikey', async (_event, apiKey: string): Promise<{ success: boolean; error?: string }> => {
+  safeHandle('openai-codex:login-apikey', async (_event, apiKey: string, accountId?: string): Promise<{ success: boolean; error?: string }> => {
     try {
-      await codexAuthService.loginWithApiKey(apiKey);
+      await authFor(accountId).loginWithApiKey(apiKey);
       log.info('[CodexAuthHandlers] login-apikey: ok');
       return { success: true };
     } catch (error: any) {
@@ -100,18 +106,18 @@ export function registerCodexAuthHandlers(): void {
     }
   });
 
-  safeHandle('openai-codex:cancel-login', async (): Promise<{ success: boolean; error?: string }> => {
+  safeHandle('openai-codex:cancel-login', async (_event, accountId?: string): Promise<{ success: boolean; error?: string }> => {
     try {
-      await codexAuthService.cancelChatGptLogin();
+      await authFor(accountId).cancelChatGptLogin();
       return { success: true };
     } catch (error: any) {
       return { success: false, error: error?.message ?? 'Cancel failed' };
     }
   });
 
-  safeHandle('openai-codex:logout', async (): Promise<{ success: boolean; error?: string }> => {
+  safeHandle('openai-codex:logout', async (_event, accountId?: string): Promise<{ success: boolean; error?: string }> => {
     try {
-      await codexAuthService.logout();
+      await authFor(accountId).logout();
       log.info('[CodexAuthHandlers] logout: ok');
       return { success: true };
     } catch (error: any) {

@@ -52,6 +52,9 @@ import { reverseCodexPatch, type CodexPatchKind } from './codex/patchReverse';
  */
 export type CodexTransport = 'sdk' | 'app-server';
 
+/** Receives the session account's CODEX_HOME; undefined checks the CLI's global login. */
+export type CodexAuthGate = (accountConfigDir?: string) => Promise<{ requiresOpenaiAuth: boolean }>;
+
 /**
  * Codex protocol surface used by `OpenAICodexProvider`. Strictly a superset of
  * `AgentProtocol` plus a few optional knobs used during API-key rotation; the
@@ -334,9 +337,9 @@ export class OpenAICodexProvider extends BaseAgentProvider {
   // transport, before createSession/resumeSession. Lets the provider emit a
   // structured "sign in to continue" error chunk instead of spawning a child
   // that will fail with an opaque 401 from api.openai.com.
-  private static codexAuthGate: (() => Promise<{ requiresOpenaiAuth: boolean }>) | null = null;
+  private static codexAuthGate: CodexAuthGate | null = null;
 
-  public static setCodexAuthGate(gate: (() => Promise<{ requiresOpenaiAuth: boolean }>) | null): void {
+  public static setCodexAuthGate(gate: CodexAuthGate | null): void {
     OpenAICodexProvider.codexAuthGate = gate;
   }
 
@@ -1142,6 +1145,10 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         // console.log('[CODEX] Pre-edit hook env configured:', { sessionId, sidecarDir });
       }
 
+      if (this.config?.accountConfigDir) {
+        codexEnv = OpenAICodexProvider.withCodexHome(codexEnv, this.config.accountConfigDir);
+      }
+
       const resolvedModel = await this.getConfiguredModel();
 
       const sessionOptions = {
@@ -1178,7 +1185,7 @@ export class OpenAICodexProvider extends BaseAgentProvider {
         OpenAICodexProvider.codexAuthGate
       ) {
         try {
-          const gateResult = await OpenAICodexProvider.codexAuthGate();
+          const gateResult = await OpenAICodexProvider.codexAuthGate(this.config?.accountConfigDir);
           if (gateResult.requiresOpenaiAuth) {
             yield {
               type: 'error',
@@ -1934,6 +1941,17 @@ export class OpenAICodexProvider extends BaseAgentProvider {
    *
    * Returns null if no enhancement is needed (no loaders configured).
    */
+  /** The chosen account's CODEX_HOME outranks the process and login-shell values for the global login. */
+  private static withCodexHome(env: Record<string, string> | null, codexHome: string): Record<string, string> {
+    const base: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env ?? process.env)) {
+      if (value !== undefined) base[key] = value;
+    }
+    delete base.ANTHROPIC_API_KEY;
+    delete base.OPENAI_API_KEY;
+    return { ...base, CODEX_HOME: codexHome };
+  }
+
   private static buildCodexEnvironment(): Record<string, string> | null {
     let shellEnv: Record<string, string> | null = null;
     let enhancedPath: string | null = null;

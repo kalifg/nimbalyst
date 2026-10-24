@@ -49,6 +49,13 @@ export interface CodexLoginStartedChatGpt {
 }
 
 class CodexAuthServiceImpl {
+  /**
+   * @param codexHome the account's CODEX_HOME; undefined manages the CLI's global login.
+   * Only the global login broadcasts: the settings UI listens for its events, and an
+   * account's status is read by polling its own instance.
+   */
+  constructor(private readonly codexHome?: string) {}
+
   private child: ChildProcessWithoutNullStreams | null = null;
   private client: JsonRpcClient | null = null;
   private initializing: Promise<JsonRpcClient> | null = null;
@@ -224,6 +231,7 @@ class CodexAuthServiceImpl {
     ])).join(path.delimiter);
     baseEnv.PATH = merged;
     delete baseEnv.Path;
+    if (this.codexHome) baseEnv.CODEX_HOME = this.codexHome;
     return baseEnv;
   }
 
@@ -267,6 +275,7 @@ class CodexAuthServiceImpl {
   }
 
   private broadcast(channel: string, payload: unknown): void {
+    if (this.codexHome) return;
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         win.webContents.send(channel, payload);
@@ -276,3 +285,22 @@ class CodexAuthServiceImpl {
 }
 
 export const codexAuthService = new CodexAuthServiceImpl();
+
+const accountServices = new Map<string, CodexAuthServiceImpl>();
+
+/** The auth service for one account's CODEX_HOME, or the global login when none is given. */
+export function codexAuthServiceFor(codexHome: string | undefined): CodexAuthServiceImpl {
+  if (!codexHome) return codexAuthService;
+  let service = accountServices.get(codexHome);
+  if (!service) {
+    service = new CodexAuthServiceImpl(codexHome);
+    accountServices.set(codexHome, service);
+  }
+  return service;
+}
+
+export function shutdownCodexAuthServices(): void {
+  codexAuthService.shutdown();
+  for (const service of accountServices.values()) service.shutdown();
+  accountServices.clear();
+}

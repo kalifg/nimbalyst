@@ -64,6 +64,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Claude Code CLI (off by default; the genuine CLI driven in a terminal, with a raw-terminal drawer for its native pickers and mid-session `/model` switching)
 - Custom Claude models: models listed under `modelPicker` in Claude's user, project, or local settings appear in the Claude Code and Claude Code CLI pickers and are sent to the user's gateway by name (`behavesAs` sets context window and effort/thinking support; `replaceBuiltInOptions` hides the built-in models). CLI sessions follow a loopback `ANTHROPIC_BASE_URL` from Claude settings; non-loopback URLs are not followed
 - OpenAI Codex (SDK / app-server transport with MCP support)
+- Per-project agent accounts for Claude Code and Codex: add extra logins (each its own CLI config directory) in the provider panels, then choose the account and default model for a project's new sessions under Project Settings → AI Providers. A session keeps the account it started with; sign-in, login checks, the Claude usage meter and the Codex sign-in gate follow it. Agent SDK / app-server sessions only: Claude Code CLI terminal sessions and external-session import still use the global login, and Cursor has no accounts
 - OpenAI Codex over ACP
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
