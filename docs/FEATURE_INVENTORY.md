@@ -200,6 +200,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Integrated GitHub PR view (Cmd+U, developer mode + GitHub remote): list, conversation, files-changed diffs, commits, checks
 - Approve and merge (squash/merge/rebase) from inside the app; `gh` CLI auth, no stored tokens
 - Open a PR in a git worktree with an agent session on its head branch
+- Configurable Review PR prompt: global, project-private and team-shared (`.nimbalyst/prompts/pr-review.md`) levels that replace or add to the built-in prompt, with PR placeholders; the draft stays editable and the session shows which levels it came from
 - Tracker integration (reference-based, works with any tracker type): status badge + priority marker on list rows, editable status pill and tracker chips in the detail header, dynamic review-status filter chips
 - Jump PR ↔ tracker item ↔ review session in one click from any of the three surfaces
 - Link any tracker item to a PR from the PR detail; opening a worktree auto-links the session to referencing items

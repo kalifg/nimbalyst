@@ -31,7 +31,8 @@ import type { GithubPanelSlots } from './githubPanelSlots';
 import { PullRequestSidebar } from './PullRequestSidebar';
 import { PullRequestListView } from './PullRequestListView';
 import { PullRequestDetail } from './PullRequestDetail';
-import { buildReviewContributionDraft } from './prFormat';
+import { resolveReviewDraft } from './reviewDraft';
+import { PROMPT_TEMPLATE_SESSION_METADATA_KEY } from '../../../shared/promptTemplates';
 import { usePrAiContext } from './usePrAiContext';
 import { usePrTrackerContext, usePrTrackerReferences } from './usePrTrackerContext';
 
@@ -164,14 +165,18 @@ export function usePullRequestPanel({
 
   const handleStartReviewSession = useCallback(async () => {
     if (!selectedPr || !remote) return;
+    const draft = await resolveReviewDraft(workspacePath, remote, selectedPr);
     const sessionId = await dispatchCreateNewSession({
-      initialDraft: buildReviewContributionDraft(remote, selectedPr.number),
+      initialDraft: draft.text,
+      metadata: {
+        [PROMPT_TEMPLATE_SESSION_METADATA_KEY]: { id: 'pr-review', sources: draft.sources },
+      },
       launchSource: 'pull_request_panel',
     });
     if (!sessionId) return;
     linkSessionToPrTrackers(sessionId, selectedPr.number);
     chatRef.current?.openSession(sessionId);
-  }, [selectedPr, remote, linkSessionToPrTrackers, chatRef]);
+  }, [selectedPr, remote, workspacePath, linkSessionToPrTrackers, chatRef]);
 
   // Create (or reuse) a worktree on the PR's head branch (the branch being
   // merged), then jump to Agent mode with that worktree selected so the dev

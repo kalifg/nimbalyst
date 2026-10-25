@@ -82,12 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Project Graph timeline has a "24 hours" time range with an hourly ruler and times in its tooltips
 - The session list can show a thin bar under each session with how full its context window is; turn it on with "Show context usage" in the session list's sort menu. Sessions from agents that don't report a context window show no bar
 - The GitHub pull request and issue lists can be searched by author: typing a login matches it, and `author:login` shows only that person's items. Pull request search also matches labels now
+- The Review PR prompt can be changed in Settings > PR Review Prompt globally, per project just for you, or for the whole team in `.nimbalyst/prompts/pr-review.md`, replacing or adding to the built-in prompt with PR placeholders; the new session shows which levels its draft came from
 - `nim wiki export --static <dir>` exports a local wiki as a static website for any static host, served from the root of a site or a subdirectory with `--base /docs/`: each page gets its own URL and readable HTML, and the browser view shows it read-only with charts, diagrams, embedded editor pages, backlinks and search. Tracker items a page links to get their own read-only page in the export when the Nimbalyst app is on the machine. Pages marked `export: false` and person fields are left out by default
 
 ### Changed
 <!-- Changes to existing functionality go here -->
 - Chat now shows the file or page name being included as context and a short preview of selected text, including on Local and Personal wiki pages
 - Going Back or Forward in Pages, with the buttons, keyboard or a trackpad swipe, now returns a page to where it was scrolled instead of its top
+- PR reviews can create and run focused verification tests in isolated checkouts while preserving the shared workspace
 - Opening a local wiki page from Quick Open or from a file link in an AI transcript now shows it in Pages mode instead of Files
 - On the SQLite database, tool output older than 30 days in agent transcripts is now replaced with a placeholder by a daily background pass; your prompts, agent replies and tool calls are kept. Shrinking the file on disk is still the Vacuum action in the database dashboard
 - Completed and failed queued prompts older than 30 days are now deleted automatically
