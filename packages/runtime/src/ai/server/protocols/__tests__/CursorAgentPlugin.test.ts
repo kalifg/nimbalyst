@@ -7,7 +7,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MCPServerConfig } from '../ProtocolInterface';
-import { writeCursorAgentPlugin } from '../headless/CursorAgentPlugin';
+import { setCursorQuestionPending, writeCursorAgentPlugin } from '../headless/CursorAgentPlugin';
+import { CURSOR_ASK_QUESTION_PENDING_TEXT, CURSOR_QUESTION_INSTRUCTIONS } from '../headless/CursorQuestionTools';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -167,8 +168,44 @@ describe('writeCursorAgentPlugin', () => {
     expect(mcp.mcpServers['nimbalyst-host'].env.NIMBALYST_MCP_INSTRUCTIONS_FILE).toBeUndefined();
     expect(mcp.mcpServers.nimbalyst.env.NIMBALYST_MCP_INSTRUCTIONS_FILE)
       .toBe('${CURSOR_PLUGIN_ROOT}/instructions.md');
-    expect(await readFile(join(pluginPath, 'instructions.md'), 'utf8')).toBe('Call update_session_meta.\n');
+    expect(await readFile(join(pluginPath, 'instructions.md'), 'utf8'))
+      .toBe(`Call update_session_meta.\n\n${CURSOR_QUESTION_INSTRUCTIONS}\n`);
     expect((await stat(join(pluginPath, 'nimbalyst-mcp-proxy.mjs'))).mode & 0o777).toBe(0o700);
+  });
+
+  it.skipIf(process.platform === 'win32')('blocks every tool call while an AskQuestion is unanswered, and only then', async () => {
+    const tempRoot = await tempDir("cursor plugin 'quoted' ");
+    const result = await writeCursorAgentPlugin({
+      nimbalystSessionId: 'session-123',
+      systemPrompt: 'Host instructions',
+      endpointDescriptorPath: '/private/app/mcp-endpoint.json',
+      tempRoot,
+      mcpServers: {
+        nimbalyst: { type: 'http', url: 'http://127.0.0.1:4100/mcp/core' } as unknown as MCPServerConfig,
+      },
+    });
+    const pluginPath = result!.pluginPath;
+    const hooks = JSON.parse(await readFile(join(pluginPath, 'hooks', 'hooks.json'), 'utf8'));
+    const [hook] = hooks.hooks.preToolUse;
+    // The payload cursor-agent 2026.10.22 sends a preToolUse hook.
+    const runHook = () => new Promise<unknown>((resolve, reject) => {
+      const child = spawn('/bin/sh', ['-c', hook.command], { stdio: ['pipe', 'pipe', 'inherit'] });
+      let stdout = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.on('error', reject);
+      child.on('close', () => resolve(JSON.parse(stdout)));
+      child.stdin.end(JSON.stringify({ tool_name: 'Shell', tool_input: { command: 'echo ok' } }));
+    });
+
+    expect(await runHook()).toEqual({});
+    await setCursorQuestionPending(pluginPath, 'toolu_ask');
+    expect(await runHook()).toEqual({
+      permission: 'deny',
+      agent_message: CURSOR_ASK_QUESTION_PENDING_TEXT,
+      user_message: CURSOR_ASK_QUESTION_PENDING_TEXT,
+    });
+    await setCursorQuestionPending(pluginPath, null);
+    expect(await runHook()).toEqual({});
   });
 
   it('refuses similarly named non-loopback servers', async () => {
@@ -199,7 +236,8 @@ describe('Cursor MCP proxy', () => {
 
     const reply = await proxy.initialize();
 
-    expect(reply.result.instructions).toBe('Call update_session_meta first.\n\nServer notes.');
+    expect(reply.result.instructions)
+      .toBe(`Call update_session_meta first.\n\n${CURSOR_QUESTION_INSTRUCTIONS}\n\nServer notes.`);
     expect(endpoint.received[0].authorization).toBe('Bearer live-secret');
     expect(endpoint.received[0].url).toBe('/mcp/core?workspacePath=%2Frepo&sessionId=session-123');
   });

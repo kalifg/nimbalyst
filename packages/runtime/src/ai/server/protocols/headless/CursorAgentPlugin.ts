@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MCPServerConfig } from '../ProtocolInterface';
 import { MCP_CORE } from '../../services/mcpTopology';
+import { INTERACTIVE_PROMPT_RELEASE_REASON } from '../../interactivePromptTools';
+import {
+  CURSOR_ASK_QUESTION_PENDING_TEXT,
+  CURSOR_QUESTION_INSTRUCTIONS,
+  CURSOR_QUESTION_RELEASE_TEXT,
+} from './CursorQuestionTools';
 
 export interface CursorAgentPluginOptions {
   nimbalystSessionId: string;
@@ -31,6 +37,17 @@ const INTERNAL_SERVER_PREFIX = 'nimbalyst';
 export const CURSOR_RELEASED_QUESTION_TOOLS: readonly string[] = ['AskUserQuestion', 'PromptForUserInput'];
 export const CURSOR_QUESTION_RELEASE_AFTER_MS = 50_000;
 
+/**
+ * Present while the running turn has asked an `AskQuestion` the user has not
+ * answered. The plugin's `preToolUse` hook then denies every tool call, so the
+ * agent ends its turn instead of acting on the CLI's false "skipped" result.
+ * Killing the process is no substitute: cursor-agent saves a chat turn only
+ * when it ends, so a killed turn drops even the user's prompt from the chat
+ * (measured on 2026.10.22 with SIGTERM and SIGINT).
+ */
+const QUESTION_PENDING_MARKER = 'question-pending';
+const QUESTION_PENDING_DENIAL = 'question-pending-denial.json';
+
 export async function writeCursorAgentPlugin(
   options: CursorAgentPluginOptions,
 ): Promise<CursorAgentPluginResult | null> {
@@ -51,6 +68,8 @@ export async function writeCursorAgentPlugin(
   await mkdir(manifestDir, { recursive: true, mode: 0o700 });
 
   const proxyPath = join(pluginPath, 'nimbalyst-mcp-proxy.mjs');
+  const hooksDir = join(pluginPath, 'hooks');
+  await mkdir(hooksDir, { recursive: true, mode: 0o700 });
   const manifest = {
     name: `nimbalyst-session-${sessionHash}`,
     version: '1.0.0',
@@ -61,15 +80,56 @@ export async function writeCursorAgentPlugin(
     writePrivateJson(join(pluginPath, 'mcp.json'), { mcpServers: servers }),
     // The CLI ignores plugin rules (measured on 2026.10.22), but it does put
     // an MCP server's `initialize` instructions in front of the model.
-    writeFile(join(pluginPath, 'instructions.md'), `${options.systemPrompt}\n`, {
+    writeFile(join(pluginPath, 'instructions.md'), `${options.systemPrompt}\n\n${CURSOR_QUESTION_INSTRUCTIONS}\n`, {
       encoding: 'utf8',
       mode: 0o600,
     }),
+    writePrivateJson(join(hooksDir, 'hooks.json'), buildQuestionHooks(pluginPath)),
+    writePrivateJson(join(pluginPath, QUESTION_PENDING_DENIAL), {
+      permission: 'deny',
+      agent_message: CURSOR_ASK_QUESTION_PENDING_TEXT,
+      user_message: CURSOR_ASK_QUESTION_PENDING_TEXT,
+    }),
+    rm(join(pluginPath, QUESTION_PENDING_MARKER), { force: true }),
     writeFile(proxyPath, CURSOR_MCP_PROXY_SOURCE, { encoding: 'utf8', mode: 0o700 }),
   ]);
   await chmod(proxyPath, 0o700);
 
   return { pluginPath, deliveredMcpServerCount };
+}
+
+/** Record (or with null, clear) the unanswered `AskQuestion` of the running turn. */
+export async function setCursorQuestionPending(pluginPath: string, callId: string | null): Promise<void> {
+  const marker = join(pluginPath, QUESTION_PENDING_MARKER);
+  if (callId === null) {
+    await rm(marker, { force: true });
+    return;
+  }
+  await writeFile(marker, `${callId}\n`, { encoding: 'utf8', mode: 0o600 });
+}
+
+/**
+ * cursor-agent runs hook commands through the shell, once per tool call, so
+ * the check stays a file test rather than a Node start. Windows gets no hook,
+ * only the instructions, until its hook shell has been measured.
+ */
+function buildQuestionHooks(pluginPath: string): Record<string, unknown> {
+  if (process.platform === 'win32') return { version: 1, hooks: {} };
+  const marker = shellQuote(join(pluginPath, QUESTION_PENDING_MARKER));
+  const denial = shellQuote(join(pluginPath, QUESTION_PENDING_DENIAL));
+  return {
+    version: 1,
+    hooks: {
+      preToolUse: [{
+        command: `if [ -e ${marker} ]; then cat ${denial}; else printf '{}'; fi`,
+        timeout: 10,
+      }],
+    },
+  };
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function buildPluginMcpServers(
@@ -134,9 +194,8 @@ const descriptorPath = process.env.NIMBALYST_MCP_ENDPOINT_DESCRIPTOR;
 const instructionsPath = process.env.NIMBALYST_MCP_INSTRUCTIONS_FILE;
 const releasedTools = new Set((process.env.NIMBALYST_MCP_RELEASED_TOOLS || '').split(',').filter(Boolean));
 const releaseAfterMs = Number(process.env.NIMBALYST_MCP_RELEASE_AFTER_MS) || 50000;
-const RELEASE_TEXT = 'Nimbalyst is showing this to the user and keeps it open, but Cursor Agent'
-  + ' stops waiting for a tool after 60 seconds. End your turn now without asking'
-  + ' the question again in chat. The answer will arrive as the next user message.';
+const RELEASE_TEXT = ${JSON.stringify(CURSOR_QUESTION_RELEASE_TEXT)};
+const RELEASE_REASON = ${JSON.stringify(INTERACTIVE_PROMPT_RELEASE_REASON)};
 const targetPort = process.argv[2];
 const targetPath = process.argv[3];
 const targetSearch = process.argv[4] || '';
@@ -269,7 +328,7 @@ async function release(requestId) {
   const call = abandon(requestId);
   if (!call) return;
   send({ jsonrpc: '2.0', id: requestId, result: { content: [{ type: 'text', text: RELEASE_TEXT }] } });
-  await cancelUpstream(requestId, 'Cursor Agent stops waiting for tools after 60 seconds');
+  await cancelUpstream(requestId, RELEASE_REASON);
   call.controller.abort();
 }
 

@@ -1,4 +1,10 @@
 import type { ProtocolEvent, ToolResult } from '../ProtocolInterface';
+import { isQuestionTool } from '../../interactivePromptTools';
+import {
+  CURSOR_QUESTION_FORM_TOOL_NAME,
+  cursorAskQuestionToForm,
+  isCursorQuestionRelease,
+} from './CursorQuestionTools';
 
 /**
  * `tool_call.tool_call` is a one-of. The key names the tool; mapping it to a
@@ -40,6 +46,8 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
       // rather than hiding in a tool card.
       const plan = asString(asRecord(asRecord(toolCall.createPlanToolCall)?.args)?.plan);
       if (plan) return record.subtype === 'started' ? [{ type: 'text', content: `\n\n${plan.trim()}` }] : [];
+      const askQuestion = asRecord(toolCall.askQuestionToolCall);
+      if (askQuestion) return mapCursorAskQuestion(record, toolCall, askQuestion);
       const key = Object.keys(toolCall).find((k) => k in TOOL_CALL_KEYS);
       if (!key) return [];
       const body = asRecord(toolCall[key]) ?? {};
@@ -55,6 +63,7 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
       }
 
       if (record.subtype === 'completed') {
+        if (isQuestionTool(name) && isCursorQuestionRelease(body.result)) return [];
         return [{
           type: 'tool_result',
           toolResult: { id, name, result: buildCursorToolResult(name, body) },
@@ -87,6 +96,26 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
     default:
       return [];
   }
+}
+
+/**
+ * `cursor-agent -p` rejects its built-in question tool before anyone sees it,
+ * so the rejection is dropped and the question shown as a Nimbalyst form,
+ * answered through the same path as a released PromptForUserInput.
+ */
+function mapCursorAskQuestion(
+  record: Record<string, unknown>,
+  toolCall: Record<string, unknown>,
+  body: Record<string, unknown>,
+): ProtocolEvent[] {
+  if (record.subtype !== 'started') return [];
+  const id = asString(record.call_id) ?? asString(toolCall.toolCallId);
+  if (!id) return [];
+  const form = cursorAskQuestionToForm(asRecord(body.args) ?? {});
+  return [{
+    type: 'tool_call',
+    toolCall: { id, name: CURSOR_QUESTION_FORM_TOOL_NAME, arguments: { ...form } },
+  }];
 }
 
 /**

@@ -27,7 +27,8 @@ import {
   HeadlessNdjsonExitError,
 } from './headless/HeadlessNdjsonProcess';
 import { cursorContextWindowFromDisplayName, mapCursorRecord } from './headless/CursorAgentRecordMapper';
-import { writeCursorAgentPlugin } from './headless/CursorAgentPlugin';
+import { setCursorQuestionPending, writeCursorAgentPlugin } from './headless/CursorAgentPlugin';
+import { cursorAskQuestionStartId } from './headless/CursorQuestionTools';
 import { buildDocumentAttachmentPromptText } from '../providers/codex/documentAttachmentPrompt';
 import type {
   AgentProtocol,
@@ -120,6 +121,8 @@ export class CursorAgentProtocol implements AgentProtocol {
 
     let sawResult = false;
     let modelDisplayName: string | undefined;
+    const pluginPath = raw.pluginPath;
+    if (pluginPath) await setCursorQuestionPending(pluginPath, null);
     try {
       for await (const item of this.runNdjson({
         command: this.cursorPath,
@@ -129,6 +132,8 @@ export class CursorAgentProtocol implements AgentProtocol {
         abortSignal: message.abortSignal,
       })) {
         if (item.kind === 'garbage') continue;
+        const askQuestionId = pluginPath ? cursorAskQuestionStartId(item.value) : null;
+        if (pluginPath && askQuestionId) await setCursorQuestionPending(pluginPath, askQuestionId);
         yield { type: 'raw_event', metadata: { rawEvent: item.value } };
 
         if (item.value.type === 'system' && item.value.subtype === 'init' && typeof item.value.model === 'string') {
@@ -149,6 +154,8 @@ export class CursorAgentProtocol implements AgentProtocol {
       if (message.abortSignal?.aborted) return;
       yield { type: 'error', error: describeCursorFailure(error, this.cursorPath) };
       return;
+    } finally {
+      if (pluginPath) await setCursorQuestionPending(pluginPath, null).catch(() => {});
     }
 
     if (!sawResult && !message.abortSignal?.aborted) {
