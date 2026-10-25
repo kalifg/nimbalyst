@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { noteReleasedInteractivePrompt, clearReleasedInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 /**
  * NIM-7240: a human turn closes every question asked before it; nothing else
  * does. A stop with no new turn leaves the question answerable (#1116), which
@@ -17,10 +18,11 @@ const h = vi.hoisted(() => {
     receipts: new Set<string>(),
     reservations: new Map<string, unknown>(),
     handlers: new Map<string, (...args: any[]) => any>(),
+    windowSend: vi.fn(),
   };
 });
 
-vi.mock('electron', () => ({ ipcMain: h.ipcMain }));
+vi.mock('electron', () => ({ ipcMain: h.ipcMain, BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.windowSend } }] } }));
 vi.mock('../../../utils/logger', () => ({
   logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
 }));
@@ -258,6 +260,39 @@ describe('supersedeOpenQuestions', () => {
 
     expect(result).toEqual({ success: false, error: 'This form is already closed.' });
     expect(newForm).not.toHaveBeenCalled();
+  });
+
+  it('resolves the retained indicator when a released AskUserQuestion is answered', async () => {
+    noteReleasedInteractivePrompt(sid);
+    const sendMessageHandler = vi.fn(async () => undefined);
+    registerAskUserQuestionAnswerHandler({ sendMessageHandler } as any);
+    try {
+      expect(await h.handlers.get('claude-code:answer-question')!({}, {
+        sessionId: sid, questionId: 'released_ask', answers: { Choice: 'A' },
+      })).toEqual({ success: true });
+      await vi.waitFor(() => expect(sendMessageHandler).toHaveBeenCalledOnce());
+      expect(setSessionPendingPrompt).toHaveBeenCalledWith(sid, false);
+      expect(h.windowSend).toHaveBeenCalledWith('ai:askUserQuestionAnswered', { sessionId: sid, questionId: 'released_ask' });
+    } finally {
+      clearReleasedInteractivePrompt(sid);
+    }
+  });
+
+  it('logs a refused closed-form response with both identifiers', async () => {
+    h.messages = [user, question('closed_form', 'mcp__nimbalyst__PromptForUserInput')];
+    await supersedeOpenQuestions({ sessionId: sid, provider: 'claude-code', context: HUMAN });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      registerSessionPromptResponseHandler();
+      const result = await h.handlers.get('messages:respond-to-prompt')!({ sender: { send: vi.fn() } }, {
+        sessionId: sid, promptId: 'closed_form', promptType: 'request_user_input_request',
+        response: { answers: {} }, respondedBy: 'desktop',
+      });
+      expect(result).toEqual({ success: false, error: 'This form is already closed.' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`sessionId=${sid}, promptId=closed_form`));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   // #1647: the form outlived its waiter (app restart, abandoned MCP call), so

@@ -1,3 +1,4 @@
+import { CURSOR_QUESTION_RELEASE_TEXT } from '@nimbalyst/runtime/ai/server/protocols/headless/CursorQuestionTools';
 import Store from '../../utils/privateSettingsStore';
 export { handleAskUserQuestion } from './askUserQuestionHandler';
 import { BrowserWindow, ipcMain } from "electron";
@@ -51,6 +52,7 @@ import {
 } from "./interactivePromptFallback";
 import {
   clearLiveInteractivePrompt,
+  noteReleasedInteractivePrompt,
   noteLiveInteractivePrompt,
 } from "./interactivePromptLiveness";
 import {
@@ -59,6 +61,7 @@ import {
 } from "./interactivePromptKeepalive";
 import {
   settleReasonFromResponse,
+  settleReasonFromAbort,
   shouldTerminalizePrompt,
   type InteractivePromptSettleReason,
 } from "./interactivePromptAbandonment";
@@ -1373,8 +1376,21 @@ export async function handleRequestUserInput(
       if (sessionId) clearLiveInteractivePrompt(sessionId);
 
       console.log(
-        `[MCP Server] PromptForUserInput settled via ${source}: promptId=${promptId}, cancelled=${result?.cancelled}`,
+        `[MCP Server] PromptForUserInput settled via ${source}: sessionId=${sessionId}, promptId=${promptId}, reason=${reason}, cancelled=${result?.cancelled}`,
       );
+
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      ipcMain.removeListener(responseChannel, onResponse);
+      ipcMain.removeListener(fallbackResponseChannel, onFallbackResponse);
+
+      if (reason === 'client-released') {
+        if (sessionId) noteReleasedInteractivePrompt(sessionId);
+        resolve({ content: [{ type: 'text', text: CURSOR_QUESTION_RELEASE_TEXT }], isError: false });
+        return;
+      }
 
       if (sessionId) {
         // Restore the running indicator; CLI sessions defer to the PID watcher
@@ -1400,13 +1416,6 @@ export async function handleRequestUserInput(
           // Non-fatal.
         }
       }
-
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      ipcMain.removeListener(responseChannel, onResponse);
-      ipcMain.removeListener(fallbackResponseChannel, onFallbackResponse);
 
       const cancelled = result?.cancelled === true;
       const answers = result?.answers && typeof result.answers === "object"
@@ -1545,8 +1554,10 @@ export async function handleRequestUserInput(
       request,
       extra,
       toolName: 'PromptForUserInput',
-      onAbort: () => { void settle({ cancelled: true }, 'client-abort', 'client-abandoned'); },
+      onAbort: (reason) => { void settle({ cancelled: true }, 'client-abort', settleReasonFromAbort(reason)); },
     });
+
+    if (settled) return;
 
     // Database polling fallback for resilience to IPC drops.
     if (sessionId) {

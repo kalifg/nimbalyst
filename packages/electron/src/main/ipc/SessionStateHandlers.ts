@@ -26,7 +26,7 @@ import {
   findSessionsWithPendingPrompt,
   selectStalePendingPromptSessions,
 } from '../services/ai/pendingPromptTerminalClear';
-import { hasLiveInteractivePrompt } from '../mcp/tools/interactivePromptLiveness';
+import { hasLiveInteractivePrompt, hasReleasedInteractivePrompt } from '../mcp/tools/interactivePromptLiveness';
 import { getGitOperationLogService } from '../services/GitOperationLogService';
 
 // Track if handlers are registered to prevent double registration
@@ -354,6 +354,7 @@ export async function registerSessionStateHandlers() {
           if (!window.isDestroyed()) {
             window.webContents.send('ai-session-state:event', {
               ...stateEvent,
+              hasReleasedInteractivePrompt: hasReleasedInteractivePrompt(stateEvent.sessionId),
               workspacePath: resolveOwnedWorkspacePath({
                 eventWorkspacePath: stateEvent.workspacePath,
                 sessionWorkspacePath,

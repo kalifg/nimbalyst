@@ -1,3 +1,5 @@
+import { INTERACTIVE_PROMPT_RELEASE_REASON } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
+
 /**
  * What to do with a prompt whose MCP call the client walked away from.
  *
@@ -33,6 +35,7 @@ export type InteractivePromptKind =
 export type InteractivePromptSettleReason =
   | 'user-responded'
   | 'client-abandoned'
+  | 'client-released'
   /**
    * The user started a new turn instead of answering. The question is closed
    * for good: no later answer can resume the session with it.
@@ -59,4 +62,9 @@ export function shouldTerminalizePrompt(params: {
 }): boolean {
   if (params.reason === 'user-responded' || params.reason === 'superseded') return true;
   return params.kind === 'tool_permission';
+}
+
+/** A proxy release ends only the transport wait, leaving the user decision open. */
+export function settleReasonFromAbort(reason: unknown): InteractivePromptSettleReason {
+  return reason === INTERACTIVE_PROMPT_RELEASE_REASON ? 'client-released' : 'client-abandoned';
 }

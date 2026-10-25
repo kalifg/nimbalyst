@@ -310,7 +310,7 @@ function reinitialize() {
 
 async function cancelUpstream(requestId, reason) {
   try {
-    await post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason } });
+    await post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason } }, AbortSignal.timeout(5000));
   } catch (error) {
     log('Could not cancel request ' + requestId + ': ' + error.message);
   }
@@ -327,8 +327,9 @@ function abandon(requestId) {
 async function release(requestId) {
   const call = abandon(requestId);
   if (!call) return;
-  send({ jsonrpc: '2.0', id: requestId, result: { content: [{ type: 'text', text: RELEASE_TEXT }] } });
+  // Mark the question released before Cursor can finish the turn and clear it.
   await cancelUpstream(requestId, RELEASE_REASON);
+  send({ jsonrpc: '2.0', id: requestId, result: { content: [{ type: 'text', text: RELEASE_TEXT }] } });
   call.controller.abort();
 }
 

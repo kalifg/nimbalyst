@@ -336,7 +336,7 @@ export function initSessionStateListeners(): () => void {
       // away, taking every claim it carried with it.
       canvasWorkingSetRegistry.apply({ type: 'disconnect', sessionId });
       store.set(sessionProcessingAtom(sessionId), false);
-      store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
+      store.set(sessionHasPendingInteractivePromptAtom(sessionId), event.hasReleasedInteractivePrompt === true);
       // Also clear the workspace-scoped streaming flag. The atom looks up
       // workspacePath from `sessionActivityIndexAtom` when not provided, so
       // cross-workspace rail activity for this session gets cleared even

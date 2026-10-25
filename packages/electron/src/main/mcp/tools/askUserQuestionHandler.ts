@@ -1,3 +1,4 @@
+import { CURSOR_QUESTION_RELEASE_TEXT } from '@nimbalyst/runtime/ai/server/protocols/headless/CursorQuestionTools';
 import { codexQuestionTurns } from "../../services/ai/codexQuestionTurns";
 import { BrowserWindow, ipcMain } from "electron";
 import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
@@ -12,6 +13,7 @@ import {
 import { applyInteractivePromptSettleTurnState } from "./interactivePromptSettleState";
 import {
   clearLiveInteractivePrompt,
+  noteReleasedInteractivePrompt,
   noteLiveInteractivePrompt,
   hasLiveInteractivePrompt,
 } from "./interactivePromptLiveness";
@@ -21,6 +23,7 @@ import {
 } from "./interactivePromptKeepalive";
 import {
   settleReasonFromResponse,
+  settleReasonFromAbort,
   shouldTerminalizePrompt,
   type InteractivePromptSettleReason,
 } from "./interactivePromptAbandonment";
@@ -254,7 +257,7 @@ export async function handleAskUserQuestion(
       });
 
       console.log(
-        `[MCP Server] AskUserQuestion settled via ${source}: questionId=${questionId}, cancelled=${result?.cancelled}`
+        `[MCP Server] AskUserQuestion settled via ${source}: sessionId=${sessionId}, questionId=${questionId}, reason=${reason}, cancelled=${result?.cancelled}`
       );
 
       // Restore the running indicator as the turn resumes. CLI sessions defer to
@@ -279,6 +282,12 @@ export async function handleAskUserQuestion(
       }
       ipcMain.removeListener(questionResponseChannel, onQuestionIdResponse);
       ipcMain.removeListener(fallbackSessionChannel, onSessionFallbackResponse);
+
+      if (reason === 'client-released') {
+        if (sessionId) noteReleasedInteractivePrompt(sessionId);
+        resolve({ content: [{ type: 'text', text: CURSOR_QUESTION_RELEASE_TEXT }], isError: false });
+        return;
+      }
 
       const cancelled = result?.cancelled === true;
       const answers =
@@ -420,9 +429,11 @@ export async function handleAskUserQuestion(
       request,
       extra,
       toolName: "AskUserQuestion",
-      onAbort: () =>
-        settle({ cancelled: true }, "client-abort", "client-abandoned"),
+      onAbort: (reason) =>
+        settle({ cancelled: true }, "client-abort", settleReasonFromAbort(reason)),
     });
+
+    if (settled) return;
 
     // Database polling fallback: if the IPC path fails (e.g., transport issues),
     // poll for a response message written by the AIService answer handler.

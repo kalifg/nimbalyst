@@ -14,7 +14,7 @@ import { setSessionPendingPrompt } from '.././pendingPromptPersistence';
 import { type AIServiceContext } from './AIServiceContext';
 import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 
 /**
  * Durable interactive prompts: ExitPlanMode confirmations, AskUserQuestion, and
@@ -206,6 +206,13 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         answers: {},
         cancelled: true,
       });
+      for (const window of BrowserWindow.getAllWindows()) {
+        try {
+          if (!window.isDestroyed()) window.webContents.send('ai:askUserQuestionAnswered', { sessionId: resolvedSessionId, questionId });
+        } catch (error) {
+          logger.main.warn(`[AIService] Failed to notify cancelled question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
+        }
+      }
       return { success: true, staleCleared: true };
     }
 

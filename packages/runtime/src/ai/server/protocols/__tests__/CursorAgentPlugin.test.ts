@@ -32,7 +32,7 @@ interface JsonRpc {
 }
 
 /** A Nimbalyst endpoint stand-in. `respond` returns undefined to leave a call pending. */
-async function startEndpoint(respond: (message: JsonRpc) => JsonRpc | undefined) {
+async function startEndpoint(respond: (message: JsonRpc) => JsonRpc | undefined, onNotification?: (message: JsonRpc) => Promise<void>) {
   const received: Array<{ url: string; authorization: string; message: JsonRpc }> = [];
   const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
     let body = '';
@@ -44,6 +44,7 @@ async function startEndpoint(respond: (message: JsonRpc) => JsonRpc | undefined)
       message,
     });
     if (message.id === undefined) {
+      await onNotification?.(message);
       response.statusCode = 202;
       response.end();
       return;
@@ -262,6 +263,30 @@ describe('Cursor MCP proxy', () => {
     await expect.poll(() =>
       endpoint.received.find((item) => item.message.method === 'notifications/cancelled')?.message.params.requestId,
     ).toBe(2);
+  });
+
+  it('marks the upstream question released before letting Cursor finish the turn', async () => {
+    let acknowledge!: () => void;
+    const acknowledged = new Promise<void>(resolve => { acknowledge = resolve; });
+    const endpoint = await startEndpoint((message) => {
+      if (message.method === 'initialize') return { jsonrpc: '2.0', id: message.id, result: initializeResult() };
+      if (message.params?.name === 'PromptForUserInput') return undefined;
+      return { jsonrpc: '2.0', id: message.id, result: { content: [] } };
+    }, async (message) => {
+      if (message.method === 'notifications/cancelled') await acknowledged;
+    });
+    const proxy = await startProxy({ port: endpoint.port, systemPrompt: 'Prompt', releaseAfterMs: 100 });
+    await proxy.initialize();
+    proxy.write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'PromptForUserInput', arguments: {} } });
+    try {
+      await expect.poll(() => endpoint.received.some(item => item.message.method === 'notifications/cancelled')).toBe(true);
+      proxy.write({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'update_session_meta', arguments: {} } });
+      await proxy.replyTo(3);
+      expect(proxy.replies.some(reply => reply.id === 2)).toBe(false);
+    } finally {
+      acknowledge();
+    }
+    expect((await proxy.replyTo(2)).result.content[0].text).toMatch(/End your turn now/);
   });
 
   it('cancels calls still in flight when Cursor exits, so a later answer resumes the session', async () => {
