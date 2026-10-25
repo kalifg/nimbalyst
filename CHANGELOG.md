@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Local macOS builds can install an approved staged update on the next intentional restart.
+- Locally patched builds list their patches in the About window, with links to the upstream issues and pull requests
 
 ### Changed
 <!-- Changes to existing functionality go here -->
