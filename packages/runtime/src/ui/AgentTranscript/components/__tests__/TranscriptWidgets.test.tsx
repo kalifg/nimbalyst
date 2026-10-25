@@ -1128,7 +1128,7 @@ describe('GitCommitConfirmationWidget', () => {
     await waitFor(() => expect(gitCommit).toHaveBeenCalledTimes(1));
   });
 
-  it('renders auto-committed state for an allowed sibling worktree when server autoApproved is true', async () => {
+  it('waits for the server result instead of asking for approval when an allowed sibling worktree is autoApproved', async () => {
     const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
     const { noopInteractiveWidgetHost } = await import('../CustomToolWidgets/InteractiveWidgetHost');
     const testStore = createStore();
@@ -1148,8 +1148,8 @@ describe('GitCommitConfirmationWidget', () => {
       </JotaiProvider>
     );
 
-    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('committed');
-    expect(screen.getByText('Changes Committed')).toBeDefined();
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('committing');
+    expect(screen.queryByTestId('git-commit-confirm')).toBeNull();
   });
 
   it('renders pending state with commit message and files', () => {
