@@ -963,7 +963,7 @@ describe('AskUserQuestionWidget', () => {
 
     // Mount 1: pick "React".
     const first = renderWidget();
-    const reactOption = first.getByText('React').closest('button');
+    const reactOption = first.getByText('React').closest('[data-testid="ask-user-question-option"]') as HTMLElement | null;
     expect(reactOption).not.toBeNull();
     fireEvent.click(reactOption!);
     expect(reactOption!.dataset.selected).toBe('true');
@@ -977,7 +977,7 @@ describe('AskUserQuestionWidget', () => {
 
     // Mount 2: selection should still be "React" without any user action.
     const second = renderWidget();
-    const reactOptionAgain = second.getByText('React').closest('button');
+    const reactOptionAgain = second.getByText('React').closest('[data-testid="ask-user-question-option"]') as HTMLElement | null;
     expect(reactOptionAgain).not.toBeNull();
     expect(reactOptionAgain!.dataset.selected).toBe('true');
 
@@ -1057,6 +1057,78 @@ describe('AskUserQuestionWidget', () => {
     expect(screen.getAllByTestId('ask-user-question-option').length).toBe(2);
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+
+  it('renders links and chips in questions and descriptions without selecting the option', async () => {
+    const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
+    const { askUserQuestionDraftAtom, clearAskUserQuestionDraft } = await import(
+      '../../../../store/atoms/askUserQuestionDraft'
+    );
+    const sessionRef = '123e4567-e89b-42d3-a456-426614174000';
+    const toolCallId = 'tool-links';
+    const message = makeToolMessage('AskUserQuestion', {
+      questions: [
+        {
+          question: `Ship [the plan](https://example.com/plan) or check [that session](${sessionRef}) first?`,
+          header: 'Links',
+          options: [
+            { label: 'Ship', description: 'See [the docs](https://example.com/docs) and [the file](/repo/README.md:12)' },
+            { label: 'Wait', description: 'Plain text' },
+          ],
+          multiSelect: false,
+        },
+      ],
+    }, undefined, {});
+    message.toolCall!.providerToolCallId = toolCallId;
+
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const testStore = createStore();
+    testStore.set(interactiveWidgetHostAtom('links-session'), {
+      sessionId: 'links-session',
+      workspacePath: '/repo',
+      openFile,
+      askUserQuestionSubmit: vi.fn(),
+      askUserQuestionCancel: vi.fn(),
+      trackEvent: vi.fn(),
+    } as never);
+    clearAskUserQuestionDraft(toolCallId);
+
+    const { container } = render(
+      <JotaiProvider store={testStore}>
+        <AskUserQuestionWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="links-session" />
+      </JotaiProvider>
+    );
+
+    const option = screen.getAllByTestId('ask-user-question-option')[0];
+    expect(option.querySelector('button')).toBeNull();
+
+    // Plain URL links stay real anchors; clicking one must not toggle the option.
+    const docsLink = screen.getByText('the docs') as HTMLAnchorElement;
+    expect(docsLink.closest('a')?.getAttribute('href')).toBe('https://example.com/docs');
+    fireEvent.click(docsLink);
+    expect(option.dataset.selected).not.toBe('true');
+
+    // File links route through the host.
+    fireEvent.click(screen.getByText('the file'));
+    expect(openFile).toHaveBeenCalledWith('/repo/README.md');
+    expect(option.dataset.selected).not.toBe('true');
+
+    // Chips in the question render and are not nested in the option.
+    const chip = container.querySelector('.session-reference-chip') as HTMLElement;
+    expect(chip).not.toBeNull();
+    expect(option.contains(chip)).toBe(false);
+
+    // The row itself still selects, by click and by keyboard.
+    fireEvent.click(screen.getByText('Ship'));
+    expect(option.dataset.selected).toBe('true');
+    const second = screen.getAllByTestId('ask-user-question-option')[1];
+    fireEvent.keyDown(second, { key: 'Enter' });
+    expect(second.dataset.selected).toBe('true');
+    expect(testStore.get(askUserQuestionDraftAtom(toolCallId)).selections[
+      message.toolCall!.arguments && (message.toolCall!.arguments as any).questions[0].question
+    ]).toEqual(['Wait']);
+
+    clearAskUserQuestionDraft(toolCallId);
   });
 
   it('returns null when every question is malformed (issue #618)', () => {

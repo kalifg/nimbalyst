@@ -12,6 +12,7 @@ import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useAtom, useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
+import { MarkdownRenderer } from '../MarkdownRenderer';
 import {
   askUserQuestionDraftAtom,
   clearAskUserQuestionDraft,
@@ -39,6 +40,18 @@ const QuestionMarkIcon: React.FC = () => (
     <path d="M8 11h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
   </svg>
 );
+
+// Question and option descriptions are agent-written prose that may carry
+// links, tracker chips and session chips. Option labels stay plain text: they
+// are the answer keys echoed back to the agent.
+const QuestionMarkdown: React.FC<{ text: string; sessionId: string }> = ({ text, sessionId }) => {
+  const host = useAtomValue(interactiveWidgetHostAtom(sessionId));
+  const onOpenFile = useCallback(
+    (filePath: string) => { void host?.openFile(filePath); },
+    [host],
+  );
+  return <MarkdownRenderer content={text} inline onOpenFile={host ? onOpenFile : undefined} />;
+};
 
 // ============================================================
 // Types
@@ -507,7 +520,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
                 key={qIndex}
                 tag={question.header}
                 hint={question.multiSelect ? 'Multiple selection' : undefined}
-                question={question.question}
+                question={<QuestionMarkdown text={question.question} sessionId={sessionId} />}
               >
                 <WidgetOptionList>
                   {question.options.map((option, oIndex) => {
@@ -519,7 +532,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
                       <WidgetOptionRow
                         key={oIndex}
                         label={option.label}
-                        description={option.description || undefined}
+                        description={option.description ? <QuestionMarkdown text={option.description} sessionId={sessionId} /> : undefined}
                         selected={isSelected}
                       />
                     );
@@ -571,7 +584,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
               key={qIndex}
               tag={question.header}
               hint={question.multiSelect ? 'Select multiple' : undefined}
-              question={question.question}
+              question={<QuestionMarkdown text={question.question} sessionId={sessionId} />}
             >
               <WidgetOptionList>
                 {question.options.map((option, oIndex) => {
@@ -586,7 +599,7 @@ export const AskUserQuestionWidget: React.FC<CustomToolWidgetProps> = ({
                         'data-selected': isSelected,
                       }}
                       label={option.label}
-                      description={option.description || undefined}
+                      description={option.description ? <QuestionMarkdown text={option.description} sessionId={sessionId} /> : undefined}
                       selected={isSelected}
                       onSelect={() => handleOptionToggle(question, option.label)}
                       disabled={isSubmitting}

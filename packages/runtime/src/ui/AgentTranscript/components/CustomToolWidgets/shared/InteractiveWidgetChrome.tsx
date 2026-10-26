@@ -270,15 +270,32 @@ export const WidgetOptionRow: React.FC<WidgetOptionRowProps> = ({
     );
   }
 
+  // A div, not a button: label and description may hold links and chips, and
+  // interactive content cannot nest inside a button.
+  const activate = (event: React.SyntheticEvent) => {
+    if ((event.target as Element).closest('a, button')) return;
+    if (!disabled) onSelect();
+  };
+
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      aria-pressed={selected}
+      aria-disabled={disabled || undefined}
+      tabIndex={disabled ? -1 : 0}
       data-testid={testId}
       {...dataAttributes}
-      onClick={onSelect}
-      disabled={disabled}
+      onClick={activate}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate(event);
+        }
+      }}
       className={joinClasses(
-        'flex items-start gap-2 py-2 px-2.5 rounded border transition-all duration-150 cursor-pointer text-left bg-transparent disabled:opacity-50 disabled:cursor-not-allowed',
+        'flex items-start gap-2 py-2 px-2.5 rounded border transition-all duration-150 text-left',
+        disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
         selected
           ? 'border-nim-primary bg-[color-mix(in_srgb,var(--nim-primary)_8%,var(--nim-bg-secondary))]'
           : 'border-nim bg-nim-secondary hover:bg-nim-hover',
@@ -286,7 +303,7 @@ export const WidgetOptionRow: React.FC<WidgetOptionRowProps> = ({
     >
       {indicator}
       <OptionBody label={label} description={description} />
-    </button>
+    </div>
   );
 };
 

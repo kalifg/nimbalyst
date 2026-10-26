@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Question panels render clickable links and tracker or session chips in the question and option descriptions
 
 ### Changed
 <!-- Changes to existing functionality go here -->
