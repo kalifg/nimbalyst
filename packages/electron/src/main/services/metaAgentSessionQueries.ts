@@ -10,8 +10,6 @@
 
 import { database as databaseWorker } from '../database/PGLiteDatabaseWorker';
 
-/** Controllable "max parallel" limit: children currently running. */
-const MAX_IN_FLIGHT = 4;
 /** Non-controllable ceiling on children ever created by one parent. */
 const LIFETIME_BACKSTOP = 50;
 
@@ -42,7 +40,7 @@ export async function getSpawnedSessionRows(metaSessionId: string, workspaceId: 
 /**
  * Two independent gates on how many children a parent can spawn.
  *
- * `MAX_IN_FLIGHT` counts only children currently active (running /
+ * `maxInFlight` (the `agent.maxParallelChildSessions` setting) counts only children currently active (running /
  * waiting_for_input). A finished child frees a slot, so a parent may spawn an
  * unbounded TOTAL over its lifetime as long as it does not exceed this many at
  * once — that is the intended behavior.
@@ -55,7 +53,11 @@ export async function getSpawnedSessionRows(metaSessionId: string, workspaceId: 
  * low lifetime cap on normal use. Mirrors the created_by_session_id query in
  * `getSpawnedSessionRows`.
  */
-export async function assertChildSpawnCapacity(workspaceId: string, metaSessionId: string): Promise<void> {
+export async function assertChildSpawnCapacity(
+  workspaceId: string,
+  metaSessionId: string,
+  maxInFlight: number
+): Promise<void> {
   // SUM(CASE ...) rather than COUNT(*) FILTER (...) so the aggregate is
   // portable across both PGLite and better-sqlite3 (see DATABASE.md).
   const { rows } = await databaseWorker.query<{ in_flight: string; total: string }>(
@@ -71,10 +73,10 @@ export async function assertChildSpawnCapacity(workspaceId: string, metaSessionI
 
   const inFlightCount = Number(rows[0]?.in_flight ?? '0');
   const totalCount = Number(rows[0]?.total ?? '0');
-  if (inFlightCount >= MAX_IN_FLIGHT) {
+  if (inFlightCount >= maxInFlight) {
     throw new Error(
-      `Too many child sessions running at once (${inFlightCount}/${MAX_IN_FLIGHT} in flight). ` +
-      `Wait for a spawned session to finish before spawning more.`
+      `Too many child sessions running at once (${inFlightCount}/${maxInFlight} in flight). ` +
+      `Wait for a spawned session to finish, or raise "Max parallel child sessions" in Settings > Agent Features.`
     );
   }
   if (totalCount >= LIFETIME_BACKSTOP) {

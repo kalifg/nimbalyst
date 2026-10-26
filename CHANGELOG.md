@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sessions can work across repositories in a Workspace Root Group, or in other local projects you allow, including commits, session control, and linking tasks, pull requests, and sessions across projects.
 - Commit proposals can target another worktree of the same repository.
 - Mermaid code blocks in agent replies render as diagrams in the session transcript.
+- A setting for how many child sessions one session can run at once (default 4).
 
 ### Changed
 <!-- Changes to existing functionality go here -->

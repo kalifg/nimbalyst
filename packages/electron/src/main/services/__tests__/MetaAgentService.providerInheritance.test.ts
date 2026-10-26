@@ -77,6 +77,10 @@ vi.mock('electron', () => ({
 vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn() }) }));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
+const maxParallelChildSessions = vi.hoisted(() => ({ value: 4 }));
+vi.mock('../SettingsService', () => ({
+  getSettingsService: () => ({ get: () => maxParallelChildSessions.value }),
+}));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));
@@ -415,6 +419,7 @@ describe('MetaAgentService child-spawn effort level', () => {
 
 describe('MetaAgentService spawn gates', () => {
   beforeEach(() => {
+    maxParallelChildSessions.value = 4;
     vi.mocked(AISessionsRepository.create).mockReset();
     vi.mocked(AISessionsRepository.get).mockReset();
     // Reset the shared worker-query mock back to the under-cap default so other
@@ -435,6 +440,22 @@ describe('MetaAgentService spawn gates', () => {
     ).rejects.toThrow(/Too many child sessions running/);
 
     expect(AISessionsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('honors a raised max-parallel setting instead of the default of 4', async () => {
+    const service = MetaAgentService.getInstance();
+    (service as any).aiService = { queuePromptForSession: vi.fn() };
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(CLAUDE_PARENT as any);
+    vi.mocked(databaseWorker.query).mockResolvedValue({ rows: [{ in_flight: '4', total: '4' }] } as any);
+
+    maxParallelChildSessions.value = 8;
+    await (service as any).createChildSessionInternal('parent-claude-session', '/workspace/path', {});
+    expect(AISessionsRepository.create).toHaveBeenCalledTimes(1);
+
+    maxParallelChildSessions.value = 4;
+    await expect(
+      (service as any).createChildSessionInternal('parent-claude-session', '/workspace/path', {})
+    ).rejects.toThrow(/Too many child sessions running/);
   });
 
   it('allows spawning past a low total when nothing is in flight (no lifetime cap on settled children)', async () => {

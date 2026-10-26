@@ -16,6 +16,7 @@ import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { getDefaultAIModel } from '../utils/store';
+import { getSettingsService } from './SettingsService';
 import { resolveStoredWorkspaceId, sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
   canAccessProjectSessions,
@@ -640,7 +641,11 @@ export class MetaAgentService {
       worktreePath = worktree.path;
     }
 
-    await assertChildSpawnCapacity(workspaceKey, metaSessionId);
+    await assertChildSpawnCapacity(
+      workspaceKey,
+      metaSessionId,
+      getSettingsService().get('agent.maxParallelChildSessions')
+    );
 
     // NIM-858: do NOT auto-promote the spawning parent to agent_role='meta-agent'.
     // The renderer META AGENT group is reserved for genuine meta-agents (created
