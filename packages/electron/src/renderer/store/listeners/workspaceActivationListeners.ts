@@ -32,9 +32,11 @@ function projectNameFor(workspacePath: string): string {
  * has registered, and the rail can have dropped a path that main still
  * considers warm. `sessionNotificationNavigation` opens with the same two
  * steps for the same reason.
+ *
+ * Resolves true once `workspacePath` is the visible project.
  */
-async function activateProject(targetStore: Store, workspacePath: string): Promise<void> {
-  if (targetStore.get(activeWorkspacePathAtom) === workspacePath) return;
+export async function activateProject(targetStore: Store, workspacePath: string): Promise<boolean> {
+  if (targetStore.get(activeWorkspacePathAtom) === workspacePath) return true;
 
   const alreadyOpen = targetStore
     .get(openProjectsAtom)
@@ -47,11 +49,11 @@ async function activateProject(targetStore: Store, workspacePath: string): Promi
       });
       if (!registration?.success) {
         console.error('[workspaceActivation] register-additional failed:', registration?.error);
-        return;
+        return false;
       }
     } catch (error) {
       console.error('[workspaceActivation] register-additional threw:', error);
-      return;
+      return false;
     }
   }
 
@@ -71,7 +73,9 @@ async function activateProject(targetStore: Store, workspacePath: string): Promi
       workspacePath,
       '- the project rail is full'
     );
+    return false;
   }
+  return true;
 }
 
 /**

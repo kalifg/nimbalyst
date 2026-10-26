@@ -1230,9 +1230,9 @@ export async function registerSessionHandlers() {
         }
     });
 
-    // Fetch cross-project linked sessions and accessible unarchived sessions for a tracker item.
+    // Fetch the sessions linked to a tracker item, in any project.
     safeHandle(
-        'tracker:get-linked-and-accessible-sessions',
+        'tracker:get-linked-sessions',
         async (
             _event,
             payload: {
@@ -1244,15 +1244,13 @@ export async function registerSessionHandlers() {
         ) => {
             try {
                 if (!payload?.workspacePath || !payload?.trackerId) {
-                    return { success: false, linkedSessions: [], accessibleSessions: [] };
+                    return { success: false, linkedSessions: [] };
                 }
                 const { getDatabase } = await import('../database/initialize');
                 const db = getDatabase();
                 if (!db) {
-                    return { success: false, linkedSessions: [], accessibleSessions: [] };
+                    return { success: false, linkedSessions: [] };
                 }
-                const { canAccessProjectSessions } = await import('../services/sessionAccessPolicy');
-                const { sameWorkspaceIdentity } = await import('../utils/workspaceIdentity');
 
                 const { rows } = await db.query<any>(
                     `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
@@ -1266,7 +1264,6 @@ export async function registerSessionHandlers() {
                 const fileRef = payload.documentPath ? `file:${payload.documentPath}` : null;
                 const explicitLinkedSet = new Set(payload.linkedSessionIds ?? []);
                 const linkedSessions: any[] = [];
-                const accessibleSessions: any[] = [];
 
                 for (const row of rows ?? []) {
                     const metadata = parseJsonObjectColumn(row.metadata);
@@ -1277,16 +1274,9 @@ export async function registerSessionHandlers() {
                         explicitLinkedSet.has(row.id) ||
                         linkedIds.includes(payload.trackerId) ||
                         (fileRef ? linkedIds.includes(fileRef) : false);
-                    const isSameWs = row.workspace_id
-                        ? sameWorkspaceIdentity(row.workspace_id, payload.workspacePath)
-                        : false;
-                    const isAccessible =
-                        isSameWs ||
-                        (row.workspace_id ? canAccessProjectSessions(payload.workspacePath, row.workspace_id) : false);
+                    if (!isLinked) continue;
 
-                    if (!isLinked && !isAccessible) continue;
-
-                    const mapped = {
+                    linkedSessions.push({
                         id: row.id,
                         title: row.title || 'Untitled Session',
                         provider: row.provider || 'claude-code',
@@ -1311,23 +1301,13 @@ export async function registerSessionHandlers() {
                         linkedPullRequests: Array.isArray(metadata.linkedPullRequests)
                             ? metadata.linkedPullRequests
                             : undefined,
-                    };
-
-                    if (isLinked) {
-                        linkedSessions.push(mapped);
-                    } else if (!isSameWs && !mapped.isArchived) {
-                        accessibleSessions.push(mapped);
-                    }
+                    });
                 }
 
-                return {
-                    success: true,
-                    linkedSessions,
-                    accessibleSessions,
-                };
+                return { success: true, linkedSessions };
             } catch (error) {
-                console.error('[SessionHandlers] Failed to get linked and accessible sessions:', error);
-                return { success: false, linkedSessions: [], accessibleSessions: [] };
+                console.error('[SessionHandlers] Failed to get linked sessions:', error);
+                return { success: false, linkedSessions: [] };
             }
         },
     );

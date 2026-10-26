@@ -72,7 +72,6 @@ it('resolves cross-project tracker items and sessions linked to the PR', async (
                 },
               },
             ],
-            linkableItems: [],
             linkedSessions: [
               {
                 id: 'cross-session-1',
@@ -83,7 +82,6 @@ it('resolves cross-project tracker items and sessions linked to the PR', async (
                 updatedAt: 20,
               },
             ],
-            linkableSessions: [],
           },
         });
       }
