@@ -43,9 +43,13 @@ console.error(
   `[test-gate] ${codeChanges.length} code file(s) changed; running typecheck + unit tests before commit...`,
 );
 
+// Cursor parses a hook's stdout as JSON and blocks on anything else, so child
+// output goes to stderr and stdout stays empty. stdin holds the hook payload.
+const childStdio = ['ignore', process.stderr.fd, process.stderr.fd];
+
 try {
-  execFileSync(command, [...argsPrefix, 'run', 'typecheck'], { stdio: 'inherit' });
-  execFileSync(command, [...argsPrefix, 'run', 'test:prepush'], { stdio: 'inherit' });
+  execFileSync(command, [...argsPrefix, 'run', 'typecheck'], { stdio: childStdio });
+  execFileSync(command, [...argsPrefix, 'run', 'test:prepush'], { stdio: childStdio });
 } catch {
   console.error('[test-gate] BLOCKED: typecheck or unit tests failed. Fix them before committing.');
   process.exit(2);
