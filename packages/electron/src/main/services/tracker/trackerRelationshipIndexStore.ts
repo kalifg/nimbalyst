@@ -23,10 +23,7 @@ import {
   deriveBodyLinkEdges,
   type ResolvedLinkTarget,
 } from './trackerBodyLinks';
-import {
-  canAccessProjectSessions,
-  hasCrossProjectAccessConfigured,
-} from '../sessionAccessPolicy';
+import { canAccessProjectSessions } from '../sessionAccessPolicy';
 
 export interface RelationshipIndexDb {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] } | unknown>;
@@ -154,7 +151,7 @@ async function resolveLinkTargets(
     if (row.issue_key) resolved.set(row.issue_key, target);
   }
   const unresolvedKeys = keys.filter((k) => !resolved.has(k));
-  if (unresolvedKeys.length > 0 && hasCrossProjectAccessConfigured(workspace)) {
+  if (unresolvedKeys.length > 0) {
     const crossPlaceholders = unresolvedKeys.map((_, index) => `$${index + 1}`).join(', ');
     const crossResult = await db.query(
       `SELECT id, workspace, type, issue_key FROM tracker_items
@@ -510,9 +507,6 @@ export async function getBacklinks(
       [workspace, targetItemId],
     );
     const localRows = rowsOf(result);
-    if (!hasCrossProjectAccessConfigured(workspace)) {
-      return localRows.map(mapRow);
-    }
     const crossResult = await db.query(
       `SELECT * FROM tracker_relationship_index
        WHERE target_item_id = $1

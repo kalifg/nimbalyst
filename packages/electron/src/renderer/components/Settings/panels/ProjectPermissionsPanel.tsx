@@ -15,8 +15,6 @@ import {
   workspacePermissionsAtomFamily,
   loadWorkspacePermissions,
   type PermissionMode,
-  type CrossProjectSessionAccess,
-  type CrossProjectSessionScopeMode,
   type WorkspaceRootGroupInfo,
 } from '../../../store/atoms/appSettings';
 import {
@@ -50,11 +48,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
   const [isAddingUrl, setIsAddingUrl] = useState(false);
   const [newUrlPattern, setNewUrlPattern] = useState('');
   const [newUrlDescription, setNewUrlDescription] = useState('');
-  const [isProjectPickerOpen, setIsProjectPickerOpen] = useState(false);
-  const [knownProjects, setKnownProjects] = useState<Array<{ path: string; name: string }>>([]);
-  const [projectSearchFilter, setProjectSearchFilter] = useState('');
-  const [draftAllowedWorkspaces, setDraftAllowedWorkspaces] = useState<Set<string>>(new Set());
-  const [draftAllowedRoots, setDraftAllowedRoots] = useState<Set<string>>(new Set());
 
   // Extract permissions from state
   const { loading, error: loadError } = permissionsState;
@@ -270,21 +263,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     }
   };
 
-  const handleToggleDirectoryCommitAllowed = async (dirPath: string, allowed: boolean) => {
-    try {
-      await window.electronAPI.invoke(
-        'permissions:setProjectDirectoryCommitAllowed',
-        workspacePath,
-        dirPath,
-        allowed,
-      );
-      await loadPermissions();
-    } catch (err) {
-      console.error('Failed to update directory git commit setting:', err);
-      setError(err instanceof Error ? err.message : 'Failed to update directory commit setting');
-    }
-  };
-
   const handleAddWorkspaceRootGroupFromProject = async () => {
     try {
       const result = await window.electronAPI.invoke('dialog:openDirectory', {
@@ -302,8 +280,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
           {
             path: dirPath,
             allowFilesystemAccess: true,
-            allowGitCommits: true,
-            allowCrossProjectSessions: true,
             inheritTrust: true,
           },
         ];
@@ -315,90 +291,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     } catch (err) {
       console.error('Failed to add Workspace Root Group:', err);
       setError(err instanceof Error ? err.message : 'Failed to add Workspace Root Group');
-    }
-  };
-
-  const handleCrossProjectModeChange = async (mode: CrossProjectSessionScopeMode) => {
-    const current = permissions.crossProjectSessionAccess ?? {
-      mode: 'inherit',
-      allowedWorkspacePaths: [],
-      allowedRootPaths: [],
-    };
-    const next: CrossProjectSessionAccess = {
-      ...current,
-      mode,
-    };
-    try {
-      await window.electronAPI.invoke(
-        'permissions:setProjectCrossProjectSessionAccess',
-        workspacePath,
-        next,
-      );
-      await loadPermissions();
-      setSuccess('Cross-project session access updated');
-      setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      console.error('Failed to update cross-project session access:', err);
-      setError(err instanceof Error ? err.message : 'Failed to update cross-project session access');
-    }
-  };
-
-  const handleOpenProjectPicker = async () => {
-    const current = permissions.crossProjectSessionAccess ?? {
-      mode: 'inherit',
-      allowedWorkspacePaths: [],
-      allowedRootPaths: [],
-    };
-    setDraftAllowedWorkspaces(new Set(current.allowedWorkspacePaths ?? []));
-    setDraftAllowedRoots(new Set(current.allowedRootPaths ?? []));
-    setProjectSearchFilter('');
-    setIsProjectPickerOpen(true);
-    try {
-      const res = (await window.electronAPI.invoke(
-        'permissions:listKnownProjects',
-        workspacePath,
-      )) as { projects?: Array<{ path: string; name: string }> } | null;
-      setKnownProjects(res?.projects ?? []);
-    } catch (err) {
-      console.error('Failed to load known projects:', err);
-    }
-  };
-
-  const handleAddDraftRootRule = async () => {
-    try {
-      const result = await window.electronAPI.invoke('dialog:openDirectory', {
-        title: 'Select Root Directory for Cross-Project Session Access',
-        buttonLabel: 'Add Root Rule',
-      });
-      if (result?.filePaths?.[0]) {
-        const dirPath = result.filePaths[0];
-        setDraftAllowedRoots((prev) => new Set([...prev, dirPath]));
-      }
-    } catch (err) {
-      console.error('Failed to add root rule:', err);
-    }
-  };
-
-  const handleSaveProjectPicker = async () => {
-    const currentMode = permissions.crossProjectSessionAccess?.mode ?? 'inherit';
-    const next: CrossProjectSessionAccess = {
-      mode: currentMode === 'isolated' || currentMode === 'all' ? 'selected' : currentMode,
-      allowedWorkspacePaths: Array.from(draftAllowedWorkspaces),
-      allowedRootPaths: Array.from(draftAllowedRoots),
-    };
-    try {
-      await window.electronAPI.invoke(
-        'permissions:setProjectCrossProjectSessionAccess',
-        workspacePath,
-        next,
-      );
-      setIsProjectPickerOpen(false);
-      await loadPermissions();
-      setSuccess('Cross-project access rules saved');
-      setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      console.error('Failed to save cross-project access rules:', err);
-      setError(err instanceof Error ? err.message : 'Failed to save cross-project access rules');
     }
   };
 
@@ -616,12 +508,12 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
             </div>
           </div>
           <p className="text-xs text-[var(--nim-text-muted)] m-0 leading-relaxed">
-            This project belongs to an enclosing Workspace Root Group. It inherits shared directory access, multi-repo git commit privileges, and cross-project session orchestration across repositories under that root.
+            This project belongs to an enclosing Workspace Root Group. It inherits shared directory access and trust for repositories under that root. Agents can work across all local projects regardless of Root Groups.
           </p>
         </div>
       )}
 
-      {/* Additional Directories & Commit Scope Section - Only show when trusted */}
+      {/* Additional Directories Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
         <div className="permissions-section mb-6">
           <div className="permissions-section-header flex items-center justify-between gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
@@ -635,7 +527,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
             </div>
           </div>
           <p className="permissions-section-description text-xs text-[var(--nim-text-muted)] mb-3">
-            Allow the agent to access and commit changes in directories or multi-repo parent roots outside this project.
+            Allow the agent to access directories or multi-repo parent roots outside this project.
           </p>
 
           {/* Enclosing Root Group Directories */}
@@ -661,11 +553,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
                     <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
                       From Root Group
                     </span>
-                    {group.allowGitCommits && (
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-success)]/15 text-[var(--nim-success)]">
-                        Git Commits Allowed
-                      </span>
-                    )}
                   </div>
                 </div>
               ))}
@@ -695,11 +582,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
                     <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
                       Global Default
                     </span>
-                    {globalDir.allowGitCommits && (
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-success)]/15 text-[var(--nim-success)]">
-                        Git Commits Allowed
-                      </span>
-                    )}
                   </div>
                 </div>
               ))}
@@ -721,14 +603,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
                     <span className="permissions-directory-path-text text-xs text-[var(--nim-text)] font-mono truncate" title={dir.path}>{dir.path}</span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
-                    <label className="flex items-center gap-1.5 text-xs text-[var(--nim-text-muted)] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={dir.allowGitCommits !== false}
-                        onChange={(e) => void handleToggleDirectoryCommitAllowed(dir.path, e.target.checked)}
-                      />
-                      <span>Allow Git Commits</span>
-                    </label>
                     <button
                       className="permissions-directory-remove w-6 h-6 flex items-center justify-center rounded text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
                       onClick={() => handleRemoveDirectory(dir.path)}
@@ -762,282 +636,6 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
               <span className="material-symbols-outlined text-base">create_new_folder</span>
               Add Parent as Root Group
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cross-Project Session Access Section - Only show when trusted */}
-      {permissions?.permissionMode !== null && (
-        <div className="permissions-section mb-6" data-testid="cross-project-session-access-section">
-          <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
-            <span>Cross-Project Session Access</span>
-          </div>
-          <p className="permissions-section-description text-xs text-[var(--nim-text-muted)] mb-3">
-            Control whether AI sessions in this project can list, read, create, and send prompts to sessions in other projects.
-          </p>
-
-          {(() => {
-            const currentMode = permissions.crossProjectSessionAccess?.mode ?? 'inherit';
-            const isSelectedOrInherit = currentMode === 'inherit' || currentMode === 'selected';
-            const allowedWorkspaces = permissions.crossProjectSessionAccess?.allowedWorkspacePaths ?? [];
-            const allowedRoots = permissions.crossProjectSessionAccess?.allowedRootPaths ?? [];
-            const rootGroups = (permissions.enclosingRootGroups ?? []).filter(
-              (g) => g.allowCrossProjectSessions !== false,
-            );
-
-            return (
-              <div className="flex flex-col gap-2">
-                <label
-                  className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                    currentMode === 'isolated'
-                      ? 'border-[var(--nim-primary)] bg-[var(--nim-primary)]/5'
-                      : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] hover:bg-[var(--nim-bg-hover)]'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="crossProjectSessionMode"
-                    checked={currentMode === 'isolated'}
-                    onChange={() => void handleCrossProjectModeChange('isolated')}
-                    className="mt-0.5"
-                  />
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-sm font-medium text-[var(--nim-text)]">
-                      Isolated to this project only
-                    </span>
-                    <span className="text-xs text-[var(--nim-text-muted)]">
-                      Sessions can only inspect and orchestrate sessions inside {workspaceName || 'this project'}.
-                    </span>
-                  </div>
-                </label>
-
-                <label
-                  className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                    isSelectedOrInherit
-                      ? 'border-[var(--nim-primary)] bg-[var(--nim-primary)]/5'
-                      : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] hover:bg-[var(--nim-bg-hover)]'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="crossProjectSessionMode"
-                    checked={isSelectedOrInherit}
-                    onChange={() => void handleCrossProjectModeChange('selected')}
-                    className="mt-0.5"
-                  />
-                  <div className="flex flex-col gap-1 flex-1 min-w-0">
-                    <span className="text-sm font-medium text-[var(--nim-text)]">
-                      Root Group &amp; Selected Projects
-                    </span>
-                    <span className="text-xs text-[var(--nim-text-muted)]">
-                      Allow session access across shared Workspace Root Groups plus any projects or parent roots selected below.
-                    </span>
-                    <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
-                      {rootGroups.map((g) => (
-                        <span
-                          key={g.path}
-                          className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--nim-primary)]/15 text-[var(--nim-primary)]"
-                        >
-                          Root Group: {g.path}/*
-                        </span>
-                      ))}
-                      {allowedRoots.map((r) => (
-                        <span
-                          key={r}
-                          className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)]"
-                        >
-                          {r}/*
-                        </span>
-                      ))}
-                      {allowedWorkspaces.map((w) => (
-                        <span
-                          key={w}
-                          className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)]"
-                        >
-                          {w}
-                        </span>
-                      ))}
-                      <button
-                        type="button"
-                        className="btn-secondary px-2.5 py-1 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          void handleOpenProjectPicker();
-                        }}
-                        data-testid="select-cross-projects-btn"
-                      >
-                        Select Projects…
-                      </button>
-                    </div>
-                  </div>
-                </label>
-
-                <label
-                  className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                    currentMode === 'all'
-                      ? 'border-[var(--nim-primary)] bg-[var(--nim-primary)]/5'
-                      : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] hover:bg-[var(--nim-bg-hover)]'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="crossProjectSessionMode"
-                    checked={currentMode === 'all'}
-                    onChange={() => void handleCrossProjectModeChange('all')}
-                    className="mt-0.5"
-                  />
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-sm font-medium text-[var(--nim-text)]">
-                      All local projects (Unrestricted)
-                    </span>
-                    <span className="text-xs text-[var(--nim-text-muted)]">
-                      Sessions in this project can discover, create, read, and control sessions in any local Nimbalyst project.
-                    </span>
-                  </div>
-                </label>
-              </div>
-            );
-          })()}
-        </div>
-      )}
-
-      {/* Cross-Project Selection Modal */}
-      {isProjectPickerOpen && (
-        <div
-          className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 p-4"
-          data-testid="cross-project-picker-modal"
-        >
-          <div className="w-full max-w-[540px] rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] shadow-xl overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--nim-border)]">
-              <div>
-                <div className="text-sm font-semibold text-[var(--nim-text)]">
-                  Select Projects for Cross-Project Session Access
-                </div>
-                <div className="text-xs text-[var(--nim-text-muted)]">
-                  Choose which workspaces or root directories {workspaceName} sessions can access
-                </div>
-              </div>
-              <button
-                type="button"
-                className="text-xs text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] bg-transparent border-none cursor-pointer"
-                onClick={() => setIsProjectPickerOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-4 flex flex-col gap-3 max-h-[420px] overflow-y-auto">
-              <input
-                type="text"
-                className="w-full px-3 py-1.5 rounded border border-[var(--nim-border)] bg-[var(--nim-bg)] text-xs text-[var(--nim-text)]"
-                placeholder="Filter projects by name or path..."
-                value={projectSearchFilter}
-                onChange={(e) => setProjectSearchFilter(e.target.value)}
-              />
-
-              {draftAllowedRoots.size > 0 && (
-                <div>
-                  <div className="text-[11px] font-semibold uppercase text-[var(--nim-text-muted)] mb-1">
-                    Allowed Root Directories (All child projects)
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {Array.from(draftAllowedRoots).map((rootPath) => (
-                      <label
-                        key={rootPath}
-                        className="flex items-center justify-between p-2 rounded border border-[var(--nim-border)] bg-[var(--nim-bg)] text-xs cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={draftAllowedRoots.has(rootPath)}
-                            onChange={(e) => {
-                              setDraftAllowedRoots((prev) => {
-                                const next = new Set(prev);
-                                if (e.target.checked) next.add(rootPath);
-                                else next.delete(rootPath);
-                                return next;
-                              });
-                            }}
-                          />
-                          <span className="font-mono text-[var(--nim-text)] truncate">{rootPath}/*</span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <div className="text-[11px] font-semibold uppercase text-[var(--nim-text-muted)] mb-1">
-                  Known Local Projects
-                </div>
-                <div className="flex flex-col border border-[var(--nim-border)] rounded bg-[var(--nim-bg)] max-h-[220px] overflow-y-auto">
-                  {knownProjects
-                    .filter((proj) => {
-                      const q = projectSearchFilter.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        proj.name.toLowerCase().includes(q) || proj.path.toLowerCase().includes(q)
-                      );
-                    })
-                    .map((proj) => (
-                      <label
-                        key={proj.path}
-                        className="flex items-center justify-between gap-2 px-3 py-2 border-b last:border-b-0 border-[var(--nim-border)] text-xs cursor-pointer hover:bg-[var(--nim-bg-hover)]"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={draftAllowedWorkspaces.has(proj.path)}
-                            onChange={(e) => {
-                              setDraftAllowedWorkspaces((prev) => {
-                                const next = new Set(prev);
-                                if (e.target.checked) next.add(proj.path);
-                                else next.delete(proj.path);
-                                return next;
-                              });
-                            }}
-                          />
-                          <span className="font-medium text-[var(--nim-text)]">{proj.name}</span>
-                          <span className="font-mono text-[var(--nim-text-muted)] truncate">{proj.path}</span>
-                        </div>
-                      </label>
-                    ))}
-                  {knownProjects.length === 0 && (
-                    <div className="p-3 text-xs text-[var(--nim-text-faint)]">
-                      No other projects discovered yet. Use &quot;+ Add Folder Rule…&quot; below to allow a root directory or project path.
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between px-4 py-3 border-t border-[var(--nim-border)] bg-[var(--nim-bg-tertiary)]">
-              <button
-                type="button"
-                className="btn-secondary px-2.5 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
-                onClick={() => void handleAddDraftRootRule()}
-              >
-                + Add Folder Rule…
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="btn-secondary px-3 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
-                  onClick={() => setIsProjectPickerOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary px-3 py-1.5 rounded text-xs font-medium bg-[var(--nim-primary)] text-white hover:bg-[var(--nim-primary-hover)] cursor-pointer border-none"
-                  onClick={() => void handleSaveProjectPicker()}
-                  data-testid="save-cross-project-rules-btn"
-                >
-                  Save Access Rules
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

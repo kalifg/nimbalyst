@@ -360,13 +360,10 @@ interface AppStoreSchema {
   // — additional projects must be added explicitly.
   restorePreviousProjectsOnLaunch?: boolean;
   // Parent directories (e.g. ~/src/ChessCom) whose child repositories share
-  // filesystem access, git commit scope, cross-project session orchestration,
-  // and optional workspace trust inheritance.
+  // agent directory access and optional workspace trust inheritance.
   workspaceRootGroups?: WorkspaceRootGroup[];
   // Directories accessible by default to all projects (e.g. ~ / home directory).
   globalDefaultDirectories?: GlobalAccessibleDirectory[];
-  // App-wide default cross-project session isolation mode.
-  defaultCrossProjectSessionMode?: DefaultCrossProjectSessionMode;
 }
 
 /**
@@ -510,18 +507,14 @@ export interface SessionHistoryLayout {
 export type AgentPermissionMode = 'ask' | 'allow-all' | 'bypass-all' | null;
 
 /**
- * A parent directory (such as `~/src/ChessCom`) that groups multiple sibling
- * repositories/projects under a unified isolation and trust boundary.
+ * A parent directory (such as `~/src/ChessCom`) whose child repositories get
+ * extra agent directories and, optionally, inherited workspace trust.
  */
 export interface WorkspaceRootGroup {
   /** Normalized absolute path to the enclosing parent directory */
   path: string;
-  /** Projects inside this root can read/write anywhere under this root */
+  /** Projects inside this root get this root as an additional agent directory */
   allowFilesystemAccess: boolean;
-  /** Projects inside this root can commit changes in any git repository under this root */
-  allowGitCommits: boolean;
-  /** Projects inside this root can list, read, create, and control sessions in other projects under this root */
-  allowCrossProjectSessions: boolean;
   /** When true, projects under this root automatically inherit trust (bypass-all with classifier or allow-all) */
   inheritTrust?: boolean;
 }
@@ -532,27 +525,6 @@ export interface WorkspaceRootGroup {
 export interface GlobalAccessibleDirectory {
   /** Normalized absolute path */
   path: string;
-  /** Whether git commits are allowed in git repositories under this directory */
-  allowGitCommits: boolean;
-}
-
-export type DefaultCrossProjectSessionMode =
-  | 'isolated'
-  | 'root-groups-and-allowlist'
-  | 'all-projects';
-
-export type CrossProjectSessionScopeMode =
-  | 'inherit'
-  | 'isolated'
-  | 'selected'
-  | 'all';
-
-export interface CrossProjectSessionAccess {
-  mode: CrossProjectSessionScopeMode;
-  /** Specific project workspace paths this project's sessions can access */
-  allowedWorkspacePaths?: string[];
-  /** Parent directory roots where any project under the root can be accessed */
-  allowedRootPaths?: string[];
 }
 
 /**
@@ -575,16 +547,6 @@ export interface AgentPermissions {
    * bypassing every operation. Undefined/false = literal allow-all.
    */
   allowAllUsesClassifier?: boolean;
-  /**
-   * Directories in this project's additionalDirectories where git commits have
-   * been explicitly disabled. By default, all project additionalDirectories
-   * allow git commits in any git repository at or under their path.
-   */
-  commitDisabledDirectories?: string[];
-  /**
-   * Per-project cross-project session orchestration policy.
-   */
-  crossProjectSessionAccess?: CrossProjectSessionAccess;
 }
 
 export interface AgenticCodingWindowState {
@@ -2718,27 +2680,13 @@ export function getAgentPermissions(workspacePath: string): AgentPermissions | u
 
 export function saveAgentPermissions(workspacePath: string, permissions: AgentPermissions): void {
   updateWorkspaceState(workspacePath, (state) => {
-    const existing = state.agentPermissions;
-    const allowAllUsesClassifier =
-      permissions.allowAllUsesClassifier !== undefined
-        ? permissions.allowAllUsesClassifier
-        : existing?.allowAllUsesClassifier;
-    const commitDisabledDirectories =
-      permissions.commitDisabledDirectories !== undefined
-        ? permissions.commitDisabledDirectories
-        : existing?.commitDisabledDirectories;
-    const crossProjectSessionAccess =
-      permissions.crossProjectSessionAccess !== undefined
-        ? permissions.crossProjectSessionAccess
-        : existing?.crossProjectSessionAccess;
-
     state.agentPermissions = {
       permissionMode: permissions.permissionMode,
       // Preserve the "Allow All" classifier opt-in (issue #628). Without this the
       // field is dropped on every save and the toggle never sticks.
-      ...(allowAllUsesClassifier !== undefined && { allowAllUsesClassifier }),
-      ...(commitDisabledDirectories !== undefined && { commitDisabledDirectories }),
-      ...(crossProjectSessionAccess !== undefined && { crossProjectSessionAccess }),
+      ...(permissions.allowAllUsesClassifier !== undefined && {
+        allowAllUsesClassifier: permissions.allowAllUsesClassifier,
+      }),
     };
   });
 }
@@ -2762,17 +2710,11 @@ export function setWorkspaceTrusted(
     state.agentPermissions = {
       permissionMode: trusted ? mode : null,
       ...(classifier !== undefined && { allowAllUsesClassifier: classifier }),
-      ...(existing?.commitDisabledDirectories !== undefined && {
-        commitDisabledDirectories: existing.commitDisabledDirectories,
-      }),
-      ...(existing?.crossProjectSessionAccess !== undefined && {
-        crossProjectSessionAccess: existing.crossProjectSessionAccess,
-      }),
     };
   });
 }
 
-// Workspace Root Groups, Global Default Directories, and Cross-Project Session Access
+// Workspace Root Groups and Global Default Directories
 
 function isPathInsideOrEqual(childPath: string, parentPath: string): boolean {
   const normChild = normalizeRootPath(path.resolve(childPath));
@@ -2797,8 +2739,6 @@ export function getWorkspaceRootGroups(): WorkspaceRootGroup[] {
     result.push({
       path: normalized,
       allowFilesystemAccess: item.allowFilesystemAccess !== false,
-      allowGitCommits: item.allowGitCommits !== false,
-      allowCrossProjectSessions: item.allowCrossProjectSessions !== false,
       inheritTrust: item.inheritTrust === true,
     });
   }
@@ -2816,8 +2756,6 @@ export function setWorkspaceRootGroups(groups: WorkspaceRootGroup[]): WorkspaceR
     sanitized.push({
       path: normalized,
       allowFilesystemAccess: item.allowFilesystemAccess !== false,
-      allowGitCommits: item.allowGitCommits !== false,
-      allowCrossProjectSessions: item.allowCrossProjectSessions !== false,
       inheritTrust: item.inheritTrust === true,
     });
   }
@@ -2842,10 +2780,7 @@ export function getGlobalDefaultDirectories(): GlobalAccessibleDirectory[] {
     const normalized = normalizeRootPath(path.resolve(item.path.trim()));
     if (seen.has(normalized)) continue;
     seen.add(normalized);
-    result.push({
-      path: normalized,
-      allowGitCommits: item.allowGitCommits !== false,
-    });
+    result.push({ path: normalized });
   }
   return result;
 }
@@ -2858,96 +2793,10 @@ export function setGlobalDefaultDirectories(dirs: GlobalAccessibleDirectory[]): 
     const normalized = normalizeRootPath(path.resolve(item.path.trim()));
     if (seen.has(normalized)) continue;
     seen.add(normalized);
-    sanitized.push({
-      path: normalized,
-      allowGitCommits: item.allowGitCommits !== false,
-    });
+    sanitized.push({ path: normalized });
   }
   getAppStore().set('globalDefaultDirectories', sanitized);
   return sanitized;
-}
-
-export function getDefaultCrossProjectSessionMode(): DefaultCrossProjectSessionMode {
-  const raw = getAppStore().get('defaultCrossProjectSessionMode');
-  if (raw === 'isolated' || raw === 'root-groups-and-allowlist' || raw === 'all-projects') {
-    return raw;
-  }
-  return 'root-groups-and-allowlist';
-}
-
-export function setDefaultCrossProjectSessionMode(mode: DefaultCrossProjectSessionMode): void {
-  if (mode !== 'isolated' && mode !== 'root-groups-and-allowlist' && mode !== 'all-projects') {
-    return;
-  }
-  getAppStore().set('defaultCrossProjectSessionMode', mode);
-}
-
-export function getProjectCrossProjectSessionAccess(workspacePath: string): CrossProjectSessionAccess {
-  const stored = getAgentPermissions(workspacePath)?.crossProjectSessionAccess;
-  if (!stored || typeof stored !== 'object') {
-    return { mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] };
-  }
-  const mode: CrossProjectSessionScopeMode =
-    stored.mode === 'isolated' || stored.mode === 'selected' || stored.mode === 'all' || stored.mode === 'inherit'
-      ? stored.mode
-      : 'inherit';
-  const allowedWorkspacePaths = Array.isArray(stored.allowedWorkspacePaths)
-    ? [...new Set(stored.allowedWorkspacePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => normalizeRootPath(path.resolve(p.trim()))))]
-    : [];
-  const allowedRootPaths = Array.isArray(stored.allowedRootPaths)
-    ? [...new Set(stored.allowedRootPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => normalizeRootPath(path.resolve(p.trim()))))]
-    : [];
-  return { mode, allowedWorkspacePaths, allowedRootPaths };
-}
-
-export function setProjectCrossProjectSessionAccess(
-  workspacePath: string,
-  access: CrossProjectSessionAccess,
-): CrossProjectSessionAccess {
-  const mode: CrossProjectSessionScopeMode =
-    access?.mode === 'isolated' || access?.mode === 'selected' || access?.mode === 'all' || access?.mode === 'inherit'
-      ? access.mode
-      : 'inherit';
-  const allowedWorkspacePaths = Array.isArray(access?.allowedWorkspacePaths)
-    ? [...new Set(access.allowedWorkspacePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => normalizeRootPath(path.resolve(p.trim()))))]
-    : [];
-  const allowedRootPaths = Array.isArray(access?.allowedRootPaths)
-    ? [...new Set(access.allowedRootPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => normalizeRootPath(path.resolve(p.trim()))))]
-    : [];
-  const sanitized: CrossProjectSessionAccess = { mode, allowedWorkspacePaths, allowedRootPaths };
-  const existing = getAgentPermissions(workspacePath) ?? { permissionMode: null };
-  saveAgentPermissions(workspacePath, {
-    ...existing,
-    crossProjectSessionAccess: sanitized,
-  });
-  return sanitized;
-}
-
-export function getProjectCommitDisabledDirectories(workspacePath: string): string[] {
-  const raw = getAgentPermissions(workspacePath)?.commitDisabledDirectories;
-  if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => normalizeRootPath(path.resolve(p.trim()))))];
-}
-
-export function setProjectDirectoryCommitAllowed(
-  workspacePath: string,
-  dirPath: string,
-  allowed: boolean,
-): string[] {
-  const normalized = normalizeRootPath(path.resolve(dirPath));
-  const current = new Set(getProjectCommitDisabledDirectories(workspacePath));
-  if (allowed) {
-    current.delete(normalized);
-  } else {
-    current.add(normalized);
-  }
-  const next = Array.from(current);
-  const existing = getAgentPermissions(workspacePath) ?? { permissionMode: null };
-  saveAgentPermissions(workspacePath, {
-    ...existing,
-    commitDisabledDirectories: next,
-  });
-  return next;
 }
 
 // Walkthrough Guide System State Management

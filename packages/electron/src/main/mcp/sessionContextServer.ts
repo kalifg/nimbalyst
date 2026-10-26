@@ -842,12 +842,12 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
         workspacePath: {
           type: "string",
           description:
-            "Optional absolute path to another accessible project workspace to list/search sessions in (requires shared Workspace Root Group or Cross-Project Session Access).",
+            "Optional absolute path to another local project workspace to list/search sessions in.",
         },
         allAccessibleProjects: {
           type: "boolean",
           description:
-            "Optional. When true, lists/searches sessions across the current workspace and all other projects accessible via Workspace Root Groups or Cross-Project Session Access.",
+            "Optional. When true, lists/searches sessions across the current workspace and every other local project.",
         },
       },
       required: [],

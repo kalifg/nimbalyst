@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 <!-- New features go here -->
 - Local macOS builds can install an approved staged update on the next intentional restart.
-- Sessions can work across repositories in a Workspace Root Group, or in other local projects you allow, including commits, session control, and linking and opening tasks, pull requests, and sessions across projects.
+- Sessions can work across all your local projects without setup, including commits into any repository, session control, and linking and opening tasks, pull requests, and sessions across projects.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

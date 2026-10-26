@@ -33,18 +33,8 @@ vi.mock('electron-store', () => ({
   },
 }));
 
-const rootGroups: Array<{
-  path: string;
-  allowFilesystemAccess: boolean;
-  allowGitCommits: boolean;
-  allowCrossProjectSessions: boolean;
-}> = [];
-
 vi.mock('../../utils/store', () => ({
   getEffectiveTrackerAutomation,
-  getWorkspaceRootGroups: () => rootGroups,
-  getDefaultCrossProjectSessionMode: () => 'root-groups-and-allowlist',
-  getProjectCrossProjectSessionAccess: () => ({ mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] }),
 }));
 
 vi.mock('../../utils/logger', () => ({
@@ -58,7 +48,7 @@ vi.mock('../../utils/logger', () => ({
   },
 }));
 
-import { CommitTrackerLinker, getIssueKeyPrefix, parseIssueKeys } from '../CommitTrackerLinker';
+import { CommitTrackerLinker, parseIssueKeys } from '../CommitTrackerLinker';
 import { mergeActivity } from '../tracker/trackerActivity';
 import { loadBuiltinTrackers } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/ModelLoader';
 
@@ -96,7 +86,6 @@ describe('parseIssueKeys', () => {
 
 describe('CommitTrackerLinker', () => {
   beforeEach(() => {
-    rootGroups.length = 0;
     storeGet.mockReset();
     getEffectiveTrackerAutomation.mockReset();
     storeGet.mockReturnValue({ enabled: true, autoCloseOnCommit: true });
@@ -109,21 +98,13 @@ describe('CommitTrackerLinker', () => {
     });
   });
 
-  it('extracts normalized tracker prefixes from issue keys', () => {
-    expect(getIssueKeyPrefix('nim-42')).toBe('NIM');
-    expect(getIssueKeyPrefix(' NIM-42 ')).toBe('NIM');
-    expect(getIssueKeyPrefix('missingseparator')).toBeUndefined();
-    expect(getIssueKeyPrefix(null)).toBeUndefined();
-  });
-
-  it('links commit references without using PostgreSQL string helpers', async () => {
+  it('links a commit reference to the workspace item with that issue key', async () => {
     const query = vi.fn();
     const db = { query };
     const linker = new CommitTrackerLinker();
     linker.initialize({ getDatabase: () => db });
 
     query
-      .mockResolvedValueOnce({ rows: [{ issue_key: 'nim-42' }] })
       .mockResolvedValueOnce({ rows: [{ id: 'tracker-1', data: {} }] })
       .mockResolvedValueOnce({ rows: [{ data: {} }] })
       .mockResolvedValueOnce({ rows: [] });
@@ -135,12 +116,10 @@ describe('CommitTrackerLinker', () => {
       committedFiles: [],
     });
 
-    expect(query).toHaveBeenCalledTimes(4);
-    expect(query.mock.calls[0]?.[0]).toContain('SELECT DISTINCT issue_key');
-    expect(query.mock.calls[0]?.[0]).not.toContain('SPLIT_PART');
-    expect(query.mock.calls[1]?.[1]).toEqual(['NIM-42', '/workspace']);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[0]?.[1]).toEqual(['NIM-42', '/workspace']);
 
-    const updatePayload = JSON.parse(query.mock.calls[3]?.[1]?.[0] as string);
+    const updatePayload = JSON.parse(query.mock.calls[2]?.[1]?.[0] as string);
     expect(updatePayload.linkedCommitSha).toBe('abcdef0');
     expect(updatePayload.linkedCommits).toHaveLength(1);
   });
@@ -321,14 +300,7 @@ describe('CommitTrackerLinker', () => {
       expect(query).toHaveBeenCalledTimes(3);
     });
 
-    it('links commits to and auto-closes a tracker item in another accessible project (Workspace Root Group)', async () => {
-      rootGroups.push({
-        path: '/src/ChessCom',
-        allowFilesystemAccess: true,
-        allowGitCommits: true,
-        allowCrossProjectSessions: true,
-      });
-
+    it('links commits to and auto-closes a tracker item in an unrelated local project', async () => {
       const query = vi.fn();
       const linker = new CommitTrackerLinker();
       linker.initialize({ getDatabase: () => ({ query }) });
@@ -365,7 +337,7 @@ describe('CommitTrackerLinker', () => {
         'abcdef0',
         'feat: finish cross-repo task\n\nFixes CHESS-99',
         'session-1',
-        '/src/ChessCom/chess-web',
+        '/src/heimdall',
       );
 
       expect(result.closedItemIds).toEqual(['cross-task-1']);

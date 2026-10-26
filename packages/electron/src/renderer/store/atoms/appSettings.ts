@@ -1858,38 +1858,17 @@ export interface PatternRule {
 export interface AdditionalDirectory {
   path: string;
   addedAt: number;
-  allowGitCommits?: boolean;
 }
 
 export interface WorkspaceRootGroupInfo {
   path: string;
   allowFilesystemAccess: boolean;
-  allowGitCommits: boolean;
-  allowCrossProjectSessions: boolean;
   inheritTrust?: boolean;
   repoCount?: number;
 }
 
 export interface GlobalAccessibleDirectoryInfo {
   path: string;
-  allowGitCommits: boolean;
-}
-
-export type DefaultCrossProjectSessionMode =
-  | 'isolated'
-  | 'root-groups-and-allowlist'
-  | 'all-projects';
-
-export type CrossProjectSessionScopeMode =
-  | 'inherit'
-  | 'isolated'
-  | 'selected'
-  | 'all';
-
-export interface CrossProjectSessionAccess {
-  mode: CrossProjectSessionScopeMode;
-  allowedWorkspacePaths?: string[];
-  allowedRootPaths?: string[];
 }
 
 /**
@@ -1919,9 +1898,6 @@ export interface WorkspacePermissionsState {
   allowAllUsesClassifier: boolean;
   enclosingRootGroups?: WorkspaceRootGroupInfo[];
   globalDefaultDirectories?: GlobalAccessibleDirectoryInfo[];
-  commitDisabledDirectories?: string[];
-  crossProjectSessionAccess?: CrossProjectSessionAccess;
-  defaultCrossProjectSessionMode?: DefaultCrossProjectSessionMode;
   loading: boolean;
   error: string | null;
 }
@@ -1937,9 +1913,6 @@ const defaultWorkspacePermissionsState: WorkspacePermissionsState = {
   allowAllUsesClassifier: false,
   enclosingRootGroups: [],
   globalDefaultDirectories: [],
-  commitDisabledDirectories: [],
-  crossProjectSessionAccess: { mode: 'inherit', allowedWorkspacePaths: [], allowedRootPaths: [] },
-  defaultCrossProjectSessionMode: 'root-groups-and-allowlist',
   loading: true,
   error: null,
 };
@@ -1987,14 +1960,6 @@ export async function loadWorkspacePermissions(workspacePath: string): Promise<W
         allowAllUsesClassifier: result.allowAllUsesClassifier === true,
         enclosingRootGroups: result.enclosingRootGroups || [],
         globalDefaultDirectories: result.globalDefaultDirectories || [],
-        commitDisabledDirectories: result.commitDisabledDirectories || [],
-        crossProjectSessionAccess: result.crossProjectSessionAccess || {
-          mode: 'inherit',
-          allowedWorkspacePaths: [],
-          allowedRootPaths: [],
-        },
-        defaultCrossProjectSessionMode:
-          result.defaultCrossProjectSessionMode || 'root-groups-and-allowlist',
         loading: false,
         error: null,
       };

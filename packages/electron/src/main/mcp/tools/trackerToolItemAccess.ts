@@ -2,10 +2,7 @@ import type { TrackerItem } from '@nimbalyst/runtime';
 import { parseFullDocumentTrackerId } from '@nimbalyst/runtime/plugins/TrackerPlugin/documentHeader/frontmatterUtils';
 import { isLocalIssueKey, isLocalKeyReference } from '../../../shared/localIssueKey';
 import type { ElectronDocumentService } from '../../services/ElectronDocumentService';
-import {
-  canAccessProjectSessions,
-  hasCrossProjectAccessConfigured,
-} from '../../services/sessionAccessPolicy';
+import { canAccessProjectSessions } from '../../services/sessionAccessPolicy';
 
 function assertTrackerReference(reference: unknown): asserts reference is string {
   if (typeof reference !== 'string' || !reference.trim()) {
@@ -59,10 +56,8 @@ export async function resolveTrackerRowByReference(
     return result.rows[0];
   }
 
-  // Cross-project fallback: when the caller's project has cross-project access
-  // configured (e.g. a shared Workspace Root Group like ~/src/ChessCom or an
-  // explicit allowlist), resolve id / issue_key across accessible workspaces.
-  if (workspacePath && hasCrossProjectAccessConfigured(workspacePath)) {
+  // Not in the caller's project: resolve id / issue_key across accessible workspaces.
+  if (workspacePath) {
     const crossResult = await db.query<any>(
       `SELECT *
        FROM tracker_items
@@ -101,7 +96,7 @@ export async function resolveTrackerRowByReference(
     return frontmatterResult.rows[0];
   }
 
-  if (workspacePath && hasCrossProjectAccessConfigured(workspacePath)) {
+  if (workspacePath) {
     const crossFrontmatter = await db.query<any>(
       `SELECT *
        FROM tracker_items
