@@ -14,10 +14,7 @@ import {
   type RelationshipIndexDb,
   type RelationshipIndexRow,
 } from './trackerRelationshipIndexStore';
-import {
-  canAccessProjectSessions,
-  hasCrossProjectAccessConfigured,
-} from '../sessionAccessPolicy';
+import { canAccessProjectSessions } from '../sessionAccessPolicy';
 
 function rowsOf(result: unknown): any[] {
   const r = result as { rows?: unknown[] } | undefined;
@@ -35,9 +32,8 @@ function titleOf(data: unknown): string {
 }
 
 /**
- * Every query is constrained to `workspacePath`, the caller's workspace: an
- * item id from another workspace returns nothing rather than that workspace's
- * titles and sentences. Tombstoned items (remote deletes keep the row with
+ * Queries prefer `workspacePath`, the caller's workspace, and fall back to any
+ * project `canAccessProjectSessions` allows for ids not found there. Tombstoned items (remote deletes keep the row with
  * `deleted_at` set) have no Links section and never appear in one.
  */
 export async function getTrackerItemLinks(
@@ -53,7 +49,7 @@ export async function getTrackerItemLinks(
     [itemId, workspacePath],
   ))[0];
   let workspace = workspacePath;
-  if (!self && hasCrossProjectAccessConfigured(workspacePath)) {
+  if (!self) {
     const crossSelf = rowsOf(await db.query(
       `SELECT id, workspace FROM tracker_items WHERE id = $1 AND deleted_at IS NULL`,
       [itemId],
@@ -87,7 +83,7 @@ export async function getTrackerItemLinks(
     others.set(row.id, row);
   }
 
-  if (others.size < otherIds.length && hasCrossProjectAccessConfigured(workspace)) {
+  if (others.size < otherIds.length) {
     const missingIds = otherIds.filter((id) => !others.has(id));
     if (missingIds.length > 0) {
       const crossPlaceholders = missingIds.map((_, index) => `$${index + 1}`).join(', ');

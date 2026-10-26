@@ -9,7 +9,6 @@ import {
   setAIDebugSettingsAtom,
   type WorkspaceRootGroupInfo,
   type GlobalAccessibleDirectoryInfo,
-  type DefaultCrossProjectSessionMode,
 } from '../../store/atoms/appSettings';
 import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
 import { settingAtom } from '../../store/atoms/settingAtomFamily';
@@ -82,8 +81,6 @@ export function AgentFeaturesPanel() {
   });
   const [workspaceRootGroups, setWorkspaceRootGroups] = useState<WorkspaceRootGroupInfo[]>([]);
   const [globalDefaultDirectories, setGlobalDefaultDirectories] = useState<GlobalAccessibleDirectoryInfo[]>([]);
-  const [defaultCrossProjectSessionMode, setDefaultCrossProjectSessionMode] =
-    useState<DefaultCrossProjectSessionMode>('root-groups-and-allowlist');
   const [homeDir, setHomeDir] = useState<string>('');
 
   const isDevelopment = import.meta.env.DEV;
@@ -158,15 +155,11 @@ export function AgentFeaturesPanel() {
       const res = (await window.electronAPI?.invoke?.('permissions:getIsolationSettings')) as {
         workspaceRootGroups?: WorkspaceRootGroupInfo[];
         globalDefaultDirectories?: GlobalAccessibleDirectoryInfo[];
-        defaultCrossProjectSessionMode?: DefaultCrossProjectSessionMode;
         homeDir?: string;
       } | null;
       if (res) {
         setWorkspaceRootGroups(res.workspaceRootGroups ?? []);
         setGlobalDefaultDirectories(res.globalDefaultDirectories ?? []);
-        if (res.defaultCrossProjectSessionMode) {
-          setDefaultCrossProjectSessionMode(res.defaultCrossProjectSessionMode);
-        }
         if (res.homeDir) {
           setHomeDir(res.homeDir);
         }
@@ -193,8 +186,6 @@ export function AgentFeaturesPanel() {
           {
             path: dirPath,
             allowFilesystemAccess: true,
-            allowGitCommits: true,
-            allowCrossProjectSessions: true,
             inheritTrust: true,
           },
         ];
@@ -255,7 +246,7 @@ export function AgentFeaturesPanel() {
       if (dirPath) {
         const next: GlobalAccessibleDirectoryInfo[] = [
           ...globalDefaultDirectories.filter((d) => d.path !== dirPath),
-          { path: dirPath, allowGitCommits: true },
+          { path: dirPath },
         ];
         const saved = await window.electronAPI.invoke('permissions:setGlobalDefaultDirectories', next);
         setGlobalDefaultDirectories(saved?.globalDefaultDirectories ?? next);
@@ -264,24 +255,6 @@ export function AgentFeaturesPanel() {
       console.error('Failed to add global default directory:', err);
     }
   }, [globalDefaultDirectories]);
-
-  const handleToggleGlobalDirCommits = useCallback(
-    async (pathKey: string, allowGitCommits: boolean) => {
-      const next = globalDefaultDirectories.map((d) =>
-        d.path === pathKey ? { ...d, allowGitCommits } : d,
-      );
-      setGlobalDefaultDirectories(next);
-      try {
-        const saved = await window.electronAPI.invoke('permissions:setGlobalDefaultDirectories', next);
-        if (saved?.globalDefaultDirectories) {
-          setGlobalDefaultDirectories(saved.globalDefaultDirectories);
-        }
-      } catch (err) {
-        console.error('Failed to update global default directory:', err);
-      }
-    },
-    [globalDefaultDirectories],
-  );
 
   const handleRemoveGlobalDefaultDir = useCallback(
     async (pathKey: string) => {
@@ -297,18 +270,6 @@ export function AgentFeaturesPanel() {
       }
     },
     [globalDefaultDirectories],
-  );
-
-  const handleDefaultCrossProjectModeChange = useCallback(
-    async (mode: DefaultCrossProjectSessionMode) => {
-      setDefaultCrossProjectSessionMode(mode);
-      try {
-        await window.electronAPI.invoke('permissions:setDefaultCrossProjectSessionMode', mode);
-      } catch (err) {
-        console.error('Failed to save default cross-project session mode:', err);
-      }
-    },
-    [],
   );
 
   const saveAttachmentStaging = useCallback(async (
@@ -570,12 +531,12 @@ export function AgentFeaturesPanel() {
             </button>
           </div>
           <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-            Define parent directories (such as a multi-repo root folder) where all child projects share a unified boundary. Any project opened inside a Root Group can edit and commit across repositories under that root and orchestrate sibling project sessions.
+            Define parent directories (such as a multi-repo root folder) where all child projects share a filesystem and trust boundary. Any project opened inside a Root Group can read and edit files across repositories under that root. Agents can work across all local projects regardless of Root Groups.
           </p>
 
           {workspaceRootGroups.length === 0 ? (
             <div className="text-xs text-[var(--nim-text-faint)] py-3 px-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
-              No Workspace Root Groups configured. Projects are isolated to their own directory unless configured here or in Project Settings.
+              No Workspace Root Groups configured. Projects are limited to their own directory for file access unless configured here or in Project Settings.
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
@@ -592,7 +553,7 @@ export function AgentFeaturesPanel() {
                       </div>
                       {typeof group.repoCount === 'number' && (
                         <div className="text-[11px] text-[var(--nim-text-muted)]">
-                          {group.repoCount} {group.repoCount === 1 ? 'git repository' : 'git repositories'} discovered directly under root · Applies to all nested repos
+                          {group.repoCount} {group.repoCount === 1 ? 'git repository' : 'git repositories'} discovered directly under root
                         </div>
                       )}
                     </div>
@@ -615,26 +576,6 @@ export function AgentFeaturesPanel() {
                         }
                       />
                       <span>Shared filesystem access under root</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={group.allowGitCommits}
-                        onChange={(e) =>
-                          void handleUpdateRootGroup(group.path, { allowGitCommits: e.target.checked })
-                        }
-                      />
-                      <span>Allow git commits in any repo under root</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={group.allowCrossProjectSessions}
-                        onChange={(e) =>
-                          void handleUpdateRootGroup(group.path, { allowCrossProjectSessions: e.target.checked })
-                        }
-                      />
-                      <span>Shared cross-project session control</span>
                     </label>
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -700,14 +641,6 @@ export function AgentFeaturesPanel() {
                     {dir.path}
                   </span>
                   <div className="flex items-center gap-3 shrink-0">
-                    <label className="flex items-center gap-1.5 text-xs text-[var(--nim-text-muted)] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={dir.allowGitCommits}
-                        onChange={(e) => void handleToggleGlobalDirCommits(dir.path, e.target.checked)}
-                      />
-                      <span>Allow Git Commits</span>
-                    </label>
                     <button
                       type="button"
                       className="px-2 py-0.5 rounded text-xs text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
@@ -721,30 +654,6 @@ export function AgentFeaturesPanel() {
               ))}
             </div>
           )}
-        </div>
-
-        {/* Default Cross-Project Session Policy */}
-        <div className="pt-3 border-t border-[var(--nim-border)] flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-[var(--nim-text)]">
-              Default Cross-Project Session Policy
-            </div>
-            <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">
-              Default session isolation behavior for projects that use the inherited session policy.
-            </div>
-          </div>
-          <select
-            value={defaultCrossProjectSessionMode}
-            onChange={(e) =>
-              void handleDefaultCrossProjectModeChange(e.target.value as DefaultCrossProjectSessionMode)
-            }
-            className="py-1.5 px-2.5 rounded-md text-xs bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
-            data-testid="default-cross-project-session-mode-select"
-          >
-            <option value="isolated">Isolated per project only</option>
-            <option value="root-groups-and-allowlist">Allow within Root Groups &amp; allowlists</option>
-            <option value="all-projects">Allow all projects by default</option>
-          </select>
         </div>
       </div>
 

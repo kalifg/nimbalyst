@@ -75,10 +75,7 @@ import {
   resolveTrackerItemFromDocumentService,
   resolveTrackerRowByReference,
 } from './trackerToolItemAccess';
-import {
-  hasCrossProjectAccessConfigured,
-  resolveTargetWorkspaceForSessionTool,
-} from '../../services/sessionAccessPolicy';
+import { resolveTargetWorkspaceForSessionTool } from '../../services/sessionAccessPolicy';
 import { handleTrackerPublicationUpdate } from './trackerPublicationTool';
 import { prepareTrackerUpdateInput } from './trackerToolUpdateInput';
 import { handleGithubIssueOverlayCreate } from './githubIssueOverlayTool';
@@ -2027,7 +2024,7 @@ export async function handleTrackerGet(
       }
     }
 
-    if (!item && workspacePath && hasCrossProjectAccessConfigured(workspacePath)) {
+    if (!item && workspacePath) {
       const { getDatabase } = await import("../../database/initialize");
       const db = getDatabase();
       if (db) {

@@ -17,7 +17,7 @@
  *   lazy and cached because it touches the filesystem.
  */
 
-import { existsSync, readdirSync, realpathSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { isAbsolute, join, resolve as resolvePath } from 'path';
 import * as storeModule from '../utils/store';
 import { getAttachedFolders, getWorkspaceRoots } from '../utils/store';
@@ -131,10 +131,10 @@ export function listRepoScanPaths(workspacePath: string): string[] {
 }
 
 /**
- * Extra roots (beyond the primary checkout itself) where this workspace allows
- * git commits: attached folders, enclosing Workspace Root Groups with
- * `allowGitCommits`, global default directories with `allowGitCommits`, and
- * project additional directories that have not disabled git commits.
+ * Extra roots (beyond the primary checkout itself) whose repositories this
+ * workspace resolves files and commits against: attached folders, enclosing
+ * Workspace Root Groups, global default directories, and project additional
+ * directories.
  */
 export function getExtraCommitRootsForWorkspace(workspacePath: string): string[] {
   if (!workspacePath) return [];
@@ -163,9 +163,7 @@ export function getExtraCommitRootsForWorkspace(workspacePath: string): string[]
   try {
     if (typeof storeModule.findEnclosingWorkspaceRootGroups === 'function') {
       for (const group of storeModule.findEnclosingWorkspaceRootGroups(projectPath)) {
-        if (group.allowGitCommits !== false) {
-          addRoot(group.path);
-        }
+        addRoot(group.path);
       }
     }
   } catch {
@@ -175,9 +173,7 @@ export function getExtraCommitRootsForWorkspace(workspacePath: string): string[]
   try {
     if (typeof storeModule.getGlobalDefaultDirectories === 'function') {
       for (const dir of storeModule.getGlobalDefaultDirectories()) {
-        if (dir.allowGitCommits !== false) {
-          addRoot(dir.path);
-        }
+        addRoot(dir.path);
       }
     }
   } catch {
@@ -185,19 +181,8 @@ export function getExtraCommitRootsForWorkspace(workspacePath: string): string[]
   }
 
   try {
-    let disabledList: string[] = [];
-    try {
-      if (typeof storeModule.getProjectCommitDisabledDirectories === 'function') {
-        disabledList = storeModule.getProjectCommitDisabledDirectories(projectPath);
-      }
-    } catch {
-      // Ignore partial-mock errors in isolated unit tests
-    }
-    const disabled = new Set(disabledList);
     for (const dir of readProjectAdditionalDirectoriesSync(projectPath)) {
-      if (!disabled.has(dir)) {
-        addRoot(dir);
-      }
+      addRoot(dir);
     }
   } catch {
     // Ignore in isolated unit tests
@@ -207,9 +192,9 @@ export function getExtraCommitRootsForWorkspace(workspacePath: string): string[]
 }
 
 /**
- * All roots where git commits are allowed for `workspacePath`: the workspace
- * roots (primary + attached) plus any configured Root Groups, global default
- * commit directories, and project additional directories.
+ * Every root whose repositories `workspacePath` resolves files against: the
+ * workspace roots (primary + attached) plus any configured Root Groups, global
+ * default directories, and project additional directories.
  */
 export function getCommitAllowedRoots(workspacePath: string): string[] {
   const roots = getWorkspaceRoots(workspacePath);
@@ -217,43 +202,6 @@ export function getCommitAllowedRoots(workspacePath: string): string[] {
   if (extra.length === 0) return roots;
   const seen = new Set(roots);
   return [...roots, ...extra.filter((r) => !seen.has(r) && !!seen.add(r))];
-}
-
-function tryRealpath(p: string): string | null {
-  try {
-    return realpathSync(p);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether `targetPath` (such as a registered sibling worktree) is inside an
- * explicitly trusted commit root for `workspacePath` (attached folder,
- * Workspace Root Group with `allowGitCommits`, Global Default Directory with
- * `allowGitCommits`, or project `additionalDirectories` with commits enabled).
- */
-export function isPathInTrustedCommitRoots(
-  workspacePath: string | null | undefined,
-  targetPath: string | null | undefined,
-  extraRoots?: string[],
-): boolean {
-  if (!targetPath) return false;
-  const roots = [
-    ...(workspacePath ? getExtraCommitRootsForWorkspace(workspacePath) : []),
-    ...(extraRoots ?? []),
-  ];
-  if (roots.length === 0) return false;
-  const realTarget = tryRealpath(targetPath);
-  return roots.some((root) => {
-    if (!root) return false;
-    if (isPathInWorkspace(targetPath, root)) return true;
-    const realRoot = tryRealpath(root);
-    if (realRoot && isPathInWorkspace(targetPath, realRoot)) return true;
-    if (realTarget && isPathInWorkspace(realTarget, root)) return true;
-    if (realTarget && realRoot && isPathInWorkspace(realTarget, realRoot)) return true;
-    return false;
-  });
 }
 
 /**

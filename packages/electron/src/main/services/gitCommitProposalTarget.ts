@@ -1,12 +1,11 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { getDatabase } from '../database/initialize';
 import { createWorktreeStore } from './WorktreeStore';
-import { getCommitAllowedRoots, groupFilesByRepo, resolveExtraCommitRoots } from './workspaceRepos';
+import { groupFilesByRepo } from './workspaceRepos';
 import { sanitizeGitRepositoryEnv } from './gitRepositoryEnv';
-import { isPathInWorkspace } from '../../shared/pathUtils';
 
 /** A sibling worktree named explicitly by the proposal (#1756). */
 export interface CommitProposalWorktree {
@@ -18,16 +17,8 @@ export interface GitCommitProposalTarget {
   workspacePath: string;
   repoPath: string;
   files: string[];
-  /** Set only for an explicit sibling worktree. */
+  /** Set only when the target is another worktree of the session's repository. */
   worktree?: CommitProposalWorktree;
-  /**
-   * True when `worktree` is covered by the workspace's explicitly trusted
-   * commit roots (Attached Folders, Workspace Root Groups with `allowGitCommits`,
-   * Global Default Accessible Directories with `allowGitCommits`, or Project
-   * Additional Directories with git commits enabled). When true, global
-   * Auto-approve Commits is honored instead of forcing manual approval.
-   */
-  worktreeAutoCommitAllowed?: boolean;
 }
 
 const WORKING_DIRECTORY_HELP =
@@ -108,40 +99,6 @@ export async function revalidateProposalWorktree(sessionId: string, worktreePath
   await findRegisteredWorktree(await getSessionCommitCheckout(sessionId), worktreePath);
 }
 
-/**
- * Whether `worktreePath` is covered by the session workspace's explicitly
- * trusted commit roots (excluding the primary checkout itself, which does not
- * contain sibling worktrees).
- */
-export function isWorktreeCoveredByTrustedCommitRoot(
-  sessionWorkspacePath: string,
-  sessionCheckoutPath: string,
-  worktreePath: string,
-): boolean {
-  const canonicalWorktree = realpathOrNull(worktreePath) ?? resolve(worktreePath);
-  const primarySet = new Set(
-    [
-      sessionWorkspacePath,
-      sessionCheckoutPath,
-      realpathOrNull(sessionWorkspacePath),
-      realpathOrNull(sessionCheckoutPath),
-    ].filter((p): p is string => Boolean(p)),
-  );
-  const allowedRoots = [
-    ...getCommitAllowedRoots(sessionWorkspacePath),
-    ...resolveExtraCommitRoots(sessionCheckoutPath, sessionWorkspacePath),
-  ];
-  for (const root of allowedRoots) {
-    if (!root || primarySet.has(root)) continue;
-    const canonicalRoot = realpathOrNull(root) ?? resolve(root);
-    if (primarySet.has(canonicalRoot)) continue;
-    if (isPathInWorkspace(canonicalWorktree, canonicalRoot) || isPathInWorkspace(worktreePath, root)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /** #1529: MCP configuration lives at the parent project; commit paths do not. */
 export async function resolveGitCommitProposalTarget(
   sessionId: string | undefined,
@@ -191,17 +148,11 @@ export async function resolveGitCommitProposalTarget(
       const groups = groupFilesByRepo(requested, files, []);
       const outside = [...groups].filter(([repo]) => !repo || realpathOrNull(repo) !== requested).flatMap(([, list]) => list);
       if (outside.length) throw new Error(`Selected files are outside the worktree ${requested}: ${outside.join(', ')}. Call developer_git_commit_proposal once per checkout.`);
-      const worktreeAutoCommitAllowed = isWorktreeCoveredByTrustedCommitRoot(
-        session.workspacePath,
-        workspacePath,
-        requested,
-      );
       return {
         workspacePath: requested,
         repoPath: requested,
         files,
         worktree: { path: requested, branch: registered.branch },
-        ...(worktreeAutoCommitAllowed ? { worktreeAutoCommitAllowed: true } : {}),
       };
     }
   }
@@ -210,20 +161,18 @@ export async function resolveGitCommitProposalTarget(
     const path = checkFile(file);
     return isAbsolute(path) ? resolve(path) : resolve(workspacePath, path);
   });
-  const groups = groupFilesByRepo(workspacePath, files, resolveExtraCommitRoots(workspacePath, session.workspacePath));
+  // Any repository on disk may be targeted: the filesystem roots bound the walk.
+  const filesystemRoots = [...new Set(files.map(file => parse(file).root))];
+  const groups = groupFilesByRepo(workspacePath, files, filesystemRoots);
   const outside = groups.get(null);
   if (outside?.length) {
-    throw new Error(`Selected files are outside the session's git repositories: ${outside.join(', ')}. If they are in another worktree of this repository, pass that worktree's absolute path as workingDirectory; otherwise commit from a session in that checkout.`);
+    throw new Error(`Selected files are not inside any git repository: ${outside.join(', ')}.`);
   }
   const repos = [...groups.keys()].filter((repo): repo is string => repo !== null);
   if (repos.length !== 1) throw new Error(`This proposal spans ${repos.length} git repositories. Call developer_git_commit_proposal once per repository.`);
 
-  // Even when `workingDirectory` was omitted, absolute file paths inside a
-  // trusted root group or additional directory may resolve to a sibling
-  // worktree of the session's own repository. Verify its registration and
-  // record `worktree` + `worktreeAutoCommitAllowed: true` so the widget and
-  // revalidation path know it is a registered sibling worktree covered by an
-  // explicitly trusted commit root.
+  // An absolute path may land in another worktree of the session's own
+  // repository; label it so the widget and pre-commit revalidation treat it as one.
   const resolvedRepo = repos[0];
   const canonicalRepo = realpathOrNull(resolvedRepo);
   if (canonicalRepo && canonicalRepo !== realpathOrNull(workspacePath)) {
@@ -234,7 +183,6 @@ export async function resolveGitCommitProposalTarget(
         repoPath: registered.path,
         files,
         worktree: { path: registered.path, branch: registered.branch },
-        worktreeAutoCommitAllowed: true,
       };
     }
   }

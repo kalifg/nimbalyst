@@ -10,8 +10,6 @@ const state = vi.hoisted(() => ({
   session: null as any,
   worktree: null as any,
   attached: [] as string[],
-  rootGroups: [] as Array<{ path: string; allowGitCommits: boolean }>,
-  globalDirs: [] as Array<{ path: string; allowGitCommits: boolean }>,
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => state.session } }));
 vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
@@ -19,9 +17,8 @@ vi.mock('../WorktreeStore', () => ({ createWorktreeStore: () => ({ get: async ()
 vi.mock('../../utils/store', () => ({
   getWorkspaceRoots: (root: string) => [root, ...(root === state.session?.workspacePath ? state.attached : [])],
   getAttachedFolders: () => state.attached,
-  findEnclosingWorkspaceRootGroups: () => state.rootGroups,
-  getGlobalDefaultDirectories: () => state.globalDirs,
-  getProjectCommitDisabledDirectories: () => [],
+  findEnclosingWorkspaceRootGroups: () => [],
+  getGlobalDefaultDirectories: () => [],
 }));
 
 import { resolveGitCommitProposalTarget, revalidateProposalWorktree } from '../gitCommitProposalTarget';
@@ -41,8 +38,6 @@ beforeEach(() => {
   state.session = { workspacePath: parent, worktreeId: 'task', worktreePath: worktree };
   state.worktree = { path: worktree };
   state.attached = [];
-  state.rootGroups = [];
-  state.globalDirs = [];
 });
 afterEach(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -99,29 +94,28 @@ it('accepts a registered sibling worktree as an explicit target and commits only
   expect(git(main, ['rev-parse', 'HEAD'])).toBe(before);
 });
 
-it('marks a registered sibling worktree as auto-commit allowed when covered by a trusted commit root', async () => {
+it('labels an absolute path in a sibling worktree as that worktree, with no root configuration', async () => {
   const { main, sibling } = realRepos();
-  state.rootGroups = [{ path: scratch, allowGitCommits: true }];
-
-  // With explicit workingDirectory
-  const explicitTarget = await resolveGitCommitProposalTarget('session', main, ['shared.txt'], sibling);
-  expect(explicitTarget).toEqual({
+  expect(await resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')])).toEqual({
     workspacePath: sibling,
     repoPath: sibling,
     files: [join(sibling, 'shared.txt')],
     worktree: { path: sibling, branch: 'feature' },
-    worktreeAutoCommitAllowed: true,
   });
+});
 
-  // Without workingDirectory (absolute path inside trusted root group)
-  const implicitTarget = await resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')]);
-  expect(implicitTarget).toEqual({
-    workspacePath: sibling,
-    repoPath: sibling,
-    files: [join(sibling, 'shared.txt')],
-    worktree: { path: sibling, branch: 'feature' },
-    worktreeAutoCommitAllowed: true,
+it('commits an absolute path in an unrelated repository into that repository only', async () => {
+  const { env, git, main, other } = realRepos();
+  writeFileSync(join(other, 'shared.txt'), 'other edit\n');
+  const mainBefore = git(main, ['rev-parse', 'HEAD']);
+  const target = await resolveGitCommitProposalTarget('session', main, [join(other, 'shared.txt')]);
+  expect(target).toEqual({ workspacePath: main, repoPath: other, files: [join(other, 'shared.txt')] });
+  const result = await executeGitCommitAcrossRepos(target.workspacePath, 'commit other', target.files, {
+    repoPath: target.repoPath, env: env as Record<string, string>,
   });
+  expect(result.success).toBe(true);
+  expect(git(other, ['show', 'HEAD:shared.txt'])).toBe('other edit');
+  expect(git(main, ['rev-parse', 'HEAD'])).toBe(mainBefore);
 });
 
 // Review repro: move the worktree without git, then `git init` an unrelated repo at the old path.
@@ -149,18 +143,19 @@ it('treats the session checkout itself as an ordinary target', async () => {
   });
 });
 
-it('refuses other repositories, plain folders and files outside the named worktree, saying what to do', async () => {
+it('refuses a workingDirectory that is another repository or a plain folder, and files outside the named worktree', async () => {
   const { main, sibling, other } = realRepos();
   await expect(resolveGitCommitProposalTarget('session', main, [join(other, 'shared.txt')], other)).rejects.toThrow(/not a registered git worktree.*git worktree list/);
   await expect(resolveGitCommitProposalTarget('session', main, ['x.txt'], scratch)).rejects.toThrow('not a registered git worktree');
   await expect(resolveGitCommitProposalTarget('session', main, [join(main, 'shared.txt')], sibling)).rejects.toThrow(`outside the worktree ${sibling}`);
-  await expect(resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')])).rejects.toThrow('workingDirectory');
 });
 
-it('rejects every outside path before accepting even a partially valid proposal', async () => {
-  for (const files of [[join(parent, 'shared.txt')], ['shared.txt', join(parent, 'shared.txt')]]) {
-    await expect(resolveGitCommitProposalTarget('session', parent, files)).rejects.toThrow('outside');
-  }
+it('rejects files in no git repository and proposals spanning two repositories', async () => {
+  const { main, other } = realRepos();
+  const loose = join(scratch, 'loose.txt');
+  writeFileSync(loose, 'loose\n');
+  await expect(resolveGitCommitProposalTarget('session', main, [loose])).rejects.toThrow('not inside any git repository');
+  await expect(resolveGitCommitProposalTarget('session', main, ['shared.txt', join(other, 'shared.txt')])).rejects.toThrow('repositories');
 });
 
 it('fails closed for missing sessions and incomplete or changed native bindings', async () => {

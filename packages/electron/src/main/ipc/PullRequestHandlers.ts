@@ -45,10 +45,7 @@ import {
   stopGithubPollScheduler,
 } from '../services/GithubServices';
 import { applyPrMergeToTrackers } from '../services/PrTrackerLifecycle';
-import {
-  canAccessProjectSessions,
-  hasCrossProjectAccessConfigured,
-} from '../services/sessionAccessPolicy';
+import { canAccessProjectSessions } from '../services/sessionAccessPolicy';
 import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
   resolveWorkspaceForRemote,
@@ -773,17 +770,10 @@ export function registerPullRequestHandlers(): void {
         }
         const wantedRemote = payload.remote.trim().toLowerCase();
         const prNumber = Number(payload.prNumber);
-        const crossEnabled = hasCrossProjectAccessConfigured(payload.workspacePath);
-
         // 1. Query tracker items across accessible projects
-        const trackerRowsResult = crossEnabled
-          ? await db.query<any>(
-              `SELECT * FROM tracker_items WHERE COALESCE(archived, FALSE) = FALSE AND deleted_at IS NULL ORDER BY updated DESC LIMIT 1000`,
-            )
-          : await db.query<any>(
-              `SELECT * FROM tracker_items WHERE workspace = $1 AND COALESCE(archived, FALSE) = FALSE AND deleted_at IS NULL ORDER BY updated DESC LIMIT 500`,
-              [payload.workspacePath],
-            );
+        const trackerRowsResult = await db.query<any>(
+          `SELECT * FROM tracker_items WHERE COALESCE(archived, FALSE) = FALSE AND deleted_at IS NULL ORDER BY updated DESC LIMIT 1000`,
+        );
 
         const referencingItems: TrackerRecord[] = [];
         const referencingItemIds = new Set<string>();
@@ -831,24 +821,14 @@ export function registerPullRequestHandlers(): void {
         }
 
         // 3. Query sessions across accessible projects
-        const sessionRowsResult = crossEnabled
-          ? await db.query<any>(
-              `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
-                      parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
-               FROM ai_sessions
-               WHERE session_type IS NULL OR session_type != 'workstream'
-               ORDER BY updated_at DESC
-               LIMIT 500`,
-            )
-          : await db.query<any>(
-              `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
-                      parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
-               FROM ai_sessions
-               WHERE workspace_id = $1 AND (session_type IS NULL OR session_type != 'workstream')
-               ORDER BY updated_at DESC
-               LIMIT 300`,
-              [payload.workspacePath],
-            );
+        const sessionRowsResult = await db.query<any>(
+          `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
+                  parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
+           FROM ai_sessions
+           WHERE session_type IS NULL OR session_type != 'workstream'
+           ORDER BY updated_at DESC
+           LIMIT 500`,
+        );
 
         const linkedSessions: SessionMeta[] = [];
 

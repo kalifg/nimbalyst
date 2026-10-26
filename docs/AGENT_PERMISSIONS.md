@@ -119,17 +119,21 @@ Even read access to files outside your project can be dangerous:
 
 The agent will ask before accessing any path outside the project, giving you a chance to review.
 
-## Additional Directories, Workspace Root Groups & Cross-Project Sessions
+## Cross-Project Work, Additional Directories & Workspace Root Groups
 
-If you need the agent to access files, commit changes across multiple repositories, or coordinate sessions outside the workspace, you can configure:
+Agents are not restricted between local projects. From any project, a session can list, search, create, spawn, and prompt sessions in another project; read, create, update, and link tracker items there; link pull requests across projects; and propose a commit into any git repository on the machine. Each commit proposal still targets exactly one repository and follows the auto-commit preference. Local issue numbers (such as `NIM.4`) resolve only inside their own project, and an explicit `workingDirectory` on a commit proposal must be a registered worktree of the session's repository.
+
+The single policy check is `canAccessProjectSessions` in `packages/electron/src/main/services/sessionAccessPolicy.ts`. Every cross-project path calls it, so restrictions can be reintroduced there.
+
+What agents can read and edit on disk without asking is still governed by the agent's own sandbox and these settings:
 
 1. **Workspace Root Groups (`Settings > Application > Agent Features`)**:
    - Define a parent directory (e.g. `~/src/ChessCom`) that groups multiple repositories.
-   - Projects inside a Root Group can automatically share filesystem access, multi-repo git commit rights (at any nesting depth under the root), cross-project session control, and workspace trust inheritance.
+   - Projects inside a Root Group share filesystem access under the root and can inherit workspace trust.
 2. **Global Default Accessible Directories (`Settings > Application > Agent Features`)**:
-   - Directories that all projects can access by default (such as `~`), with a per-directory **Allow Git Commits** toggle. Sensitive credential paths (`~/.ssh`, `~/.aws`, etc.) remain protected.
-3. **Project Additional Directories & Cross-Project Session Access (`Settings > Project > Agent Permissions`)**:
-   - Add project-specific directories or parent roots, toggle **Allow Git Commits** per directory, and choose whether sessions in the project are isolated, scoped to their Root Group & selected projects, or allowed across all local projects.
+   - Directories that all projects can access by default (such as `~`). Sensitive credential paths (`~/.ssh`, `~/.aws`, etc.) remain protected.
+3. **Project Additional Directories (`Settings > Project > Agent Permissions`)**:
+   - Add project-specific directories or parent roots.
 
 ## URL Patterns
 

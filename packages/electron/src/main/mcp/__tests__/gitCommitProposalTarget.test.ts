@@ -9,14 +9,10 @@ const mocks = vi.hoisted(() => ({
   auto: true,
   ipcOn: vi.fn(),
   outcome: vi.fn(async (_opts: any): Promise<any> => ({ kind: 'not-committed' })),
-  extraCommitRoots: [] as string[],
 }));
 vi.mock('electron', () => ({ BrowserWindow: { fromId: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }) }, ipcMain: { on: mocks.ipcOn, removeListener: vi.fn() } }));
 vi.mock('../../utils/privateSettingsStore', () => ({ default: class { get() { return mocks.auto; } } }));
 vi.mock('../../services/gitCommitProposalTarget', () => ({ resolveGitCommitProposalTarget: mocks.target }));
-vi.mock('../../services/workspaceRepos', () => ({
-  getExtraCommitRootsForWorkspace: () => mocks.extraCommitRoots,
-}));
 vi.mock('../../services/GitCommitService', () => ({
   executeGitCommitAcrossRepos: mocks.commit,
   createGitCommitProposalResponse: (r: any) => r.success ? { action: 'committed', commitHash: r.commitHash } : { action: 'error', error: r.error },
@@ -64,7 +60,6 @@ async function answerWidget(response: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.auto = true;
-  mocks.extraCommitRoots = [];
   mocks.outcome.mockResolvedValue({ kind: 'not-committed' });
   mocks.target.mockResolvedValue({ workspacePath: '/worktree', repoPath: '/worktree', files: ['/worktree/shared.txt'] });
 });
@@ -165,8 +160,8 @@ it('still settles both paths and releases the in-flight mark when the outcome lo
   expect(isCommitProposalInFlight('session')).toBe(false);
 });
 
-// #1756: an explicit sibling worktree not covered by any trusted commit root asks for manual approval.
-it('asks for manual approval for an untrusted sibling worktree target, even with auto-commit on', async () => {
+it('asks for manual approval of a sibling worktree target when auto-commit is off', async () => {
+  mocks.auto = false;
   mocks.target.mockResolvedValue({
     workspacePath: '/sibling', repoPath: '/sibling', files: ['/sibling/shared.txt'],
     worktree: { path: '/sibling', branch: 'feature' },
@@ -178,19 +173,17 @@ it('asks for manual approval for an untrusted sibling worktree target, even with
   const toolUse = mocks.create.mock.calls.map(([row]) => JSON.parse(row.content)).find(row => row.type === 'nimbalyst_tool_use');
   expect(toolUse.input.targetWorktree).toEqual({ path: '/sibling', branch: 'feature' });
   expect(toolUse.input.autoApproved).toBe(false);
-  expect(mocks.send).toHaveBeenCalledWith('ai:gitCommitProposal', expect.objectContaining({ autoApproved: false }));
   await answerWidget({ action: 'cancelled' });
   await pending;
 });
 
-it('auto-commits into a registered sibling worktree when covered by an explicitly trusted commit root and auto-commit is on', async () => {
+it('auto-commits into a registered sibling worktree when auto-commit is on, with no trusted-root configuration', async () => {
   mocks.commit.mockResolvedValue({ success: true, commitHash: 'abc9999' });
   mocks.target.mockResolvedValue({
     workspacePath: '/src/nimbalyst-worktrees/mod-queue-dialog',
     repoPath: '/src/nimbalyst-worktrees/mod-queue-dialog',
     files: ['/src/nimbalyst-worktrees/mod-queue-dialog/shared.txt'],
     worktree: { path: '/src/nimbalyst-worktrees/mod-queue-dialog', branch: 'mod-queue-dialog' },
-    worktreeAutoCommitAllowed: true,
   });
 
   const result = await handleGitCommitProposal(

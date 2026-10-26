@@ -221,7 +221,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
         workspacePath: {
           type: "string",
           description:
-            "Optional absolute path to another project workspace to create the session in (requires shared Workspace Root Group or Cross-Project Session Access permission). Omit to create in the current workspace.",
+            "Optional absolute path to another local project workspace to create the session in. Omit to create in the current workspace.",
         },
         provider: {
           type: "string",
@@ -284,7 +284,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
         workspacePath: {
           type: "string",
           description:
-            "Optional absolute path to another project workspace to spawn the session in (requires shared Workspace Root Group or Cross-Project Session Access permission). When targeting another project, the spawned session is automatically created as an isolated top-level session in that project.",
+            "Optional absolute path to another local project workspace to spawn the session in. When targeting another project, the spawned session is automatically created as an isolated top-level session in that project.",
         },
         isolated: {
           type: "boolean",

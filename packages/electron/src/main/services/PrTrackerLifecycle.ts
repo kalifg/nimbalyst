@@ -26,10 +26,7 @@ import {
 import { getDatabase } from '../database/initialize';
 import { ElectronDocumentService } from './ElectronDocumentService';
 import { handleTrackerAddComment } from '../mcp/tools/trackerToolHandlers';
-import {
-  canAccessProjectSessions,
-  hasCrossProjectAccessConfigured,
-} from './sessionAccessPolicy';
+import { canAccessProjectSessions } from './sessionAccessPolicy';
 
 const logger = log.scope('PrTrackerLifecycle');
 
@@ -41,23 +38,14 @@ export async function applyPrMergeToTrackers(
   const db = getDatabase();
   const wanted = remote.toLowerCase();
 
-  let candidateRows: any[];
-  if (hasCrossProjectAccessConfigured(workspacePath)) {
-    const result = await db.query<any>(
-      `SELECT * FROM tracker_items WHERE archived IS NOT TRUE`,
-    );
-    candidateRows = (result.rows ?? []).filter(
-      (row: any) =>
-        row.workspace === workspacePath ||
-        (typeof row.workspace === 'string' && canAccessProjectSessions(workspacePath, row.workspace)),
-    );
-  } else {
-    const result = await db.query<any>(
-      `SELECT * FROM tracker_items WHERE workspace = $1 AND archived IS NOT TRUE`,
-      [workspacePath],
-    );
-    candidateRows = result.rows ?? [];
-  }
+  const result = await db.query<any>(
+    `SELECT * FROM tracker_items WHERE archived IS NOT TRUE`,
+  );
+  const candidateRows: any[] = (result.rows ?? []).filter(
+    (row: any) =>
+      row.workspace === workspacePath ||
+      (typeof row.workspace === 'string' && canAccessProjectSessions(workspacePath, row.workspace)),
+  );
 
   const referencing = candidateRows
     .map((row: any) => ({ row, record: dbRowToRecord(row) }))

@@ -100,9 +100,8 @@ interface CreateChildSessionArgs {
   /** none (default) | final | messages; see childReporting.ts. */
   reporting?: string;
   /**
-   * Optional target workspace path when creating a session in another
-   * accessible project (requires Workspace Root Group or Cross-Project Session
-   * Access permission).
+   * Optional target workspace path when creating a session in another local
+   * project.
    */
   workspacePath?: string;
 }
@@ -181,8 +180,7 @@ interface SpawnSessionArgs {
    */
   effortLevel?: string;
   /**
-   * Optional target project workspace path to spawn the session into. Must be
-   * authorized by a shared Workspace Root Group or Cross-Project Session Access.
+   * Optional target project workspace path to spawn the session into.
    */
   workspacePath?: string;
 }

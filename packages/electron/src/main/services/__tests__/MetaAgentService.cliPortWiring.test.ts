@@ -126,12 +126,24 @@ describe('MetaAgentService tool-fn injection (Phase 7: no standalone server)', (
       id: 'other-session',
       workspacePath: '/other-workspace',
     } as never);
-    await expect(fns.notifyUser('caller-session', '/workspace', {
-      title: 'Cross-workspace attempt',
-      body: 'Do not deliver',
+    await fns.notifyUser('caller-session', '/workspace', {
+      title: 'Cross-workspace notice',
+      body: 'Delivered under its own project',
       sessionId: 'other-session',
-    })).rejects.toThrow('Session other-session not found');
-    expect(showNotificationWithResult).toHaveBeenCalledTimes(1);
+    });
+    expect(showNotificationWithResult).toHaveBeenCalledTimes(2);
+    expect(showNotificationWithResult.mock.calls[1][0]).toMatchObject({
+      sessionId: 'other-session',
+      workspacePath: '/other-workspace',
+    });
+
+    vi.mocked(AISessionsRepository.get).mockResolvedValueOnce(null as never);
+    await expect(fns.notifyUser('caller-session', '/workspace', {
+      title: 'Missing session',
+      body: 'Do not deliver',
+      sessionId: 'missing-session',
+    })).rejects.toThrow('Session missing-session not found');
+    expect(showNotificationWithResult).toHaveBeenCalledTimes(2);
 
     await service.shutdown();
   });
