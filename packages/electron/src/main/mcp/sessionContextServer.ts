@@ -30,6 +30,9 @@ import {
   LIST_CITABLE_INPUTS_TOOL_SCHEMA,
 } from "../services/pageCitations/listCitableInputs";
 import { handleListCitableInputs } from "../services/pageCitations/listCitableInputsHandler";
+import { ProviderFactory } from "@nimbalyst/runtime/ai/server";
+import { destroyProviderForArchivedSession } from "../services/ai/archiveSessionProviderLifecycle";
+import { applySessionBoardUpdate } from "./sessionBoardUpdate";
 
 // ─── Utilities ──────────────────────────────────────────────────────
 
@@ -826,7 +829,7 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
   {
     name: "update_session_board",
     description:
-      "Update a session's kanban board metadata (phase and/or tags). Phase controls which column the session appears in on the Sessions Board. Tags are free-form strings for categorization. Either field can be provided independently.",
+      "Update a session's kanban board metadata (phase and/or tags) and archive state. Phase controls which column the session appears in on the Sessions Board. Tags are free-form strings for categorization. Archiving hides the session from the default session list and releases its live agent. Any field can be provided independently. Fails if no session has exactly this id.",
     inputSchema: {
       type: "object",
       properties: {
@@ -853,6 +856,11 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
           items: { type: "string" },
           description:
             "Array of tag strings. Pass an empty array to clear tags. Omit to leave unchanged.",
+        },
+        archived: {
+          type: "boolean",
+          description:
+            "true archives the session, false restores it. Omit to leave unchanged.",
         },
       },
       required: ["sessionId"],
@@ -1001,73 +1009,32 @@ export async function dispatchSessionContextTool(
       }
 
       case "update_session_board": {
-        const sessionId = args?.sessionId as string;
-        const phase = args?.phase as string | null | undefined;
-        const tags = args?.tags as string[] | undefined;
-
-        if (!sessionId) {
-          return {
-            content: [{ type: "text", text: "Error: sessionId is required" }],
-            isError: true,
-          };
-        }
-
-        if (phase === undefined && tags === undefined) {
-          return {
-            content: [{ type: "text", text: "Error: at least one of phase or tags must be provided" }],
-            isError: true,
-          };
-        }
-
-        const validPhases = ["backlog", "planning", "implementing", "validating", "complete"];
-        if (phase !== undefined && phase !== null && !validPhases.includes(phase)) {
-          return {
-            content: [{ type: "text", text: `Error: Invalid phase "${phase}". Valid phases: ${validPhases.join(", ")}` }],
-            isError: true,
-          };
-        }
-
-        if (tags !== undefined && !Array.isArray(tags)) {
-          return {
-            content: [{ type: "text", text: "Error: tags must be an array of strings" }],
-            isError: true,
-          };
-        }
-
-        // Build metadata update with only provided fields
-        const metadataUpdate: Record<string, unknown> = {};
-        if (phase !== undefined) metadataUpdate.phase = phase ?? undefined;
-        if (tags !== undefined) metadataUpdate.tags = tags;
-
-        await AISessionsRepository.updateMetadata(sessionId, {
-          metadata: metadataUpdate,
-        });
-
-        // Notify renderer windows so kanban board updates in real time
-        const rendererUpdate: Record<string, unknown> = {};
-        if (phase !== undefined) rendererUpdate.phase = phase;
-        if (tags !== undefined) rendererUpdate.tags = tags;
-
         const { BrowserWindow } = await import("electron");
-        BrowserWindow.getAllWindows().forEach((window) => {
-          if (!window.isDestroyed()) {
-            window.webContents.send("sessions:session-updated", sessionId, rendererUpdate);
-          }
+        const result = await applySessionBoardUpdate(args, {
+          getSession: (id) => AISessionsRepository.get(id),
+          updateMetadata: (id, payload) => AISessionsRepository.updateMetadata(id, payload),
+          releaseArchivedSession: async (id) => {
+            const session = await AISessionsRepository.get(id);
+            const subtree = session?.workspacePath
+              ? await readSessionSubtree(database, id, session.workspacePath)
+              : [{ id }];
+            for (const row of subtree) {
+              destroyProviderForArchivedSession(
+                row.id,
+                (sessionId) => ProviderFactory.destroyProvider(sessionId),
+                (sessionId, error) => console.error(`[SessionContext] Failed to destroy provider for archived session ${sessionId}:`, error),
+              );
+            }
+          },
+          notifyRenderer: (id, update) => {
+            BrowserWindow.getAllWindows().forEach((window) => {
+              if (!window.isDestroyed()) {
+                window.webContents.send("sessions:session-updated", id, update);
+              }
+            });
+          },
         });
-
-        const session = await AISessionsRepository.get(sessionId);
-        const title = session?.title || sessionId;
-        const parts: string[] = [];
-        if (phase !== undefined) {
-          parts.push(phase ? `phase="${phase}"` : "removed from board");
-        }
-        if (tags !== undefined) {
-          parts.push(tags.length > 0 ? `tags=[${tags.join(", ")}]` : "tags cleared");
-        }
-        return {
-          content: [{ type: "text", text: `Updated "${title}": ${parts.join(", ")}` }],
-          isError: false,
-        };
+        return { content: [{ type: "text", text: result.text }], isError: result.isError };
       }
 
       default:
