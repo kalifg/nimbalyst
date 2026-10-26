@@ -49,6 +49,8 @@ import { useTrackerItemBody, useTrackerTeam, type TrackerContentMode } from './u
 import { useTrackerItemFields } from './useTrackerItemFields';
 import { useMarkTrackerViewed } from '../../hooks/useTrackerUnread';
 import { useRecordTrackerOpened } from '../../hooks/useRecordTrackerOpened';
+import { useLinkSearch } from '../../hooks/useLinkSearch';
+import { openInProject } from '../../store/actions/openInProject';
 import { sanitizeTitleInput, useAutoSizedTitle } from './trackerTitleAutoSize';
 import { TrackerCommentsSection } from './TrackerCommentsSection';
 import { TrackerLinksSection } from './TrackerLinksSection';
@@ -299,16 +301,14 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   // and the PR view surface identical results (see resolveLinkedSessions.ts),
   // plus any cross-project sessions linked from accessible projects.
   const [crossProjectLinkedSessions, setCrossProjectLinkedSessions] = useState<SessionMeta[]>([]);
-  const [crossProjectAccessibleSessions, setCrossProjectAccessibleSessions] = useState<SessionMeta[]>([]);
 
   const loadCrossProjectSessions = useCallback(async () => {
     if (!item?.id || !workspacePath || !window.electronAPI?.invoke) {
       setCrossProjectLinkedSessions([]);
-      setCrossProjectAccessibleSessions([]);
       return;
     }
     try {
-      const res = (await window.electronAPI.invoke('tracker:get-linked-and-accessible-sessions', {
+      const res = (await window.electronAPI.invoke('tracker:get-linked-sessions', {
         workspacePath,
         trackerId: item.id,
         documentPath: item.system?.documentPath,
@@ -316,11 +316,9 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
       })) as {
         success?: boolean;
         linkedSessions?: SessionMeta[];
-        accessibleSessions?: SessionMeta[];
       } | null;
       if (res?.success) {
         setCrossProjectLinkedSessions(res.linkedSessions ?? []);
-        setCrossProjectAccessibleSessions(res.accessibleSessions ?? []);
       }
     } catch {
       // Ignore in test environments without this handler
@@ -364,35 +362,13 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   const [sessionSearchQuery, setSessionSearchQuery] = useState('');
   const [linkingSessionId, setLinkingSessionId] = useState<string | null>(null);
   const [linkSessionError, setLinkSessionError] = useState<string | null>(null);
-  const availableSessions = useMemo(() => {
-    if (!workspacePath) return [] as SessionMeta[];
-    const localAvailable = Array.from(sessionRegistry.values()).filter((session) => {
-      if (session.workspaceId !== workspacePath) return false;
-      if (session.isArchived) return false;
-      return !linkedSessionIds.has(session.id);
-    });
-    const byId = new Map<string, SessionMeta>();
-    for (const s of localAvailable) byId.set(s.id, s);
-    for (const s of crossProjectAccessibleSessions) {
-      if (!s.isArchived && !linkedSessionIds.has(s.id) && !byId.has(s.id)) {
-        byId.set(s.id, s);
-      }
-    }
-    return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [linkedSessionIds, sessionRegistry, workspacePath, crossProjectAccessibleSessions]);
-  const filteredAvailableSessions = useMemo(() => {
-    if (!sessionSearchQuery.trim()) {
-      return availableSessions.slice(0, 8);
-    }
-    const query = sessionSearchQuery.trim().toLowerCase();
-    return availableSessions
-      .filter((session) =>
-        session.title.toLowerCase().includes(query)
-        || session.provider.toLowerCase().includes(query)
-        || session.id.toLowerCase().includes(query)
-      )
-      .slice(0, 8);
-  }, [availableSessions, sessionSearchQuery]);
+  const filteredAvailableSessions = useLinkSearch('links:search-sessions', {
+    workspacePath,
+    query: sessionSearchQuery,
+    excludeIds: linkedSessionIds,
+    limit: 8,
+    enabled: isLinkingExistingSession,
+  });
 
   // An archived tracker's items stay fully readable here -- everything below
   // renders as usual -- but every write affordance is withdrawn.
@@ -1128,7 +1104,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                   type="text"
                   value={sessionSearchQuery}
                   onChange={(e) => setSessionSearchQuery(e.target.value)}
-                  placeholder={`Search ${availableSessions.length} existing session${availableSessions.length === 1 ? '' : 's'}`}
+                  placeholder="Search sessions by title, provider, or project"
                 />
                 <div className="mt-2 space-y-1">
                   {filteredAvailableSessions.length > 0 ? (
@@ -1147,6 +1123,11 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                           <span className="flex-1 truncate text-xs text-nim">
                             {session.title || 'Untitled session'}
                           </span>
+                          {session.workspaceId && session.workspaceId !== workspacePath && (
+                            <span className="shrink-0 text-[10px] font-mono px-1 rounded bg-nim text-nim-faint">
+                              {session.workspaceId.split(/[/\\]/).filter(Boolean).pop()}
+                            </span>
+                          )}
                           <span className="shrink-0 text-[10px] text-nim-faint">
                             {linkingSessionId === session.id ? 'Linking...' : getRelativeTimeString(session.updatedAt)}
                           </span>
@@ -1155,9 +1136,9 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                     ))
                   ) : (
                     <p className="m-0 text-[11px] text-nim-faint">
-                      {availableSessions.length === 0
-                        ? 'No unlinked sessions available.'
-                        : 'No sessions match that search.'}
+                      {sessionSearchQuery.trim()
+                        ? 'No sessions match that search.'
+                        : 'No unlinked sessions available.'}
                     </p>
                   )}
                 </div>
@@ -1181,7 +1162,11 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                       className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left hover:bg-nim-tertiary transition-colors group"
                       onClick={() => {
                         if (isOtherWorkspace && session.workspaceId) {
-                          void window.electronAPI?.invoke?.('workspace:open', session.workspaceId);
+                          void openInProject(session.workspaceId, {
+                            kind: 'session',
+                            sessionId: session.id,
+                            title: session.title,
+                          });
                           return;
                         }
                         onSwitchToAgentMode?.(session.id);

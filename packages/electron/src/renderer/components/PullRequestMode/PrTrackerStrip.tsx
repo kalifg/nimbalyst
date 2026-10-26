@@ -20,7 +20,6 @@ import {
   getStatusOptions,
   resolveRoleFieldName,
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerRecordAccessors';
-import { trackerItemsArrayAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import {
   getRecordPrReferences,
   buildPrUrl,
@@ -28,13 +27,16 @@ import {
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import type { LinkedPullRequest } from '@nimbalyst/runtime/core/TrackerRecord';
 import { FloatingPortal, useFloatingMenu } from '../../hooks/useFloatingMenu';
+import { useLinkSearch } from '../../hooks/useLinkSearch';
+import { openInProject } from '../../store/actions/openInProject';
 import { dispatchOpenSessionInTab } from '../../store/actions/sessionHistoryActions';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { prRemoteAtom } from '../../store/atoms/pullRequests';
 import { sessionRegistryAtom, type SessionMeta } from '../../store/atoms/sessions';
 import { statusOptionFor, trackerColorStyle } from './PrTrackerBadge';
-import { compareTrackerUpdatedAtDesc } from './prTrackerSort';
 import type { PrTrackerContext } from './usePrTrackerContext';
+
+const PICKER_RESULT_LIMIT = 10;
 
 interface PrTrackerStripProps {
   remote: string;
@@ -259,47 +261,24 @@ function LinkTrackerItemButton({
   prNumber,
   alreadyLinkedIds,
   workspacePath,
-  extraItems,
   onLinked,
 }: {
   remote: string;
   prNumber: number;
   alreadyLinkedIds: Set<string>;
   workspacePath?: string | null;
-  extraItems?: TrackerRecord[];
   onLinked?: () => void;
 }): JSX.Element {
   const menu = useFloatingMenu({ placement: 'bottom-end' });
   const [query, setQuery] = useState('');
   const [linkingId, setLinkingId] = useState<string | null>(null);
-  const allItems = useAtomValue(trackerItemsArrayAtom);
-
-  const candidates = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const byId = new Map<string, TrackerRecord>();
-    for (const item of allItems) {
-      if (!item.archived && !alreadyLinkedIds.has(item.id)) {
-        byId.set(item.id, item);
-      }
-    }
-    for (const item of extraItems ?? []) {
-      if (!item.archived && !alreadyLinkedIds.has(item.id) && !byId.has(item.id)) {
-        byId.set(item.id, item);
-      }
-    }
-    return Array.from(byId.values())
-      .filter((item) => {
-        if (!q) return true;
-        const proj = item.system.workspace?.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
-        return (
-          getRecordTitle(item).toLowerCase().includes(q) ||
-          item.issueKey?.toLowerCase().includes(q) ||
-          proj.includes(q)
-        );
-      })
-      .sort(compareTrackerUpdatedAtDesc)
-      .slice(0, 10);
-  }, [allItems, extraItems, alreadyLinkedIds, query]);
+  const candidates = useLinkSearch('links:search-tracker-items', {
+    workspacePath,
+    query,
+    excludeIds: alreadyLinkedIds,
+    limit: PICKER_RESULT_LIMIT,
+    enabled: menu.isOpen,
+  });
 
   const linkItem = async (record: TrackerRecord) => {
     if (linkingId) return;
@@ -395,29 +374,25 @@ function LinkSessionButton({
   remote,
   prNumber,
   workspacePath,
-  linkableSessions,
+  linkedSessionIds,
   onLinked,
 }: {
   remote: string;
   prNumber: number;
   workspacePath?: string | null;
-  linkableSessions: SessionMeta[];
+  linkedSessionIds: Set<string>;
   onLinked?: () => void;
 }): JSX.Element | null {
   const menu = useFloatingMenu({ placement: 'bottom-end' });
   const [query, setQuery] = useState('');
   const [linkingId, setLinkingId] = useState<string | null>(null);
-
-  const candidates = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return linkableSessions
-      .filter((s) => {
-        if (!q) return true;
-        const proj = s.workspaceId?.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
-        return (s.title || '').toLowerCase().includes(q) || proj.includes(q);
-      })
-      .slice(0, 10);
-  }, [linkableSessions, query]);
+  const candidates = useLinkSearch('links:search-sessions', {
+    workspacePath,
+    query,
+    excludeIds: linkedSessionIds,
+    limit: PICKER_RESULT_LIMIT,
+    enabled: menu.isOpen,
+  });
 
   if (!workspacePath) return null;
 
@@ -555,14 +530,16 @@ export function PrTrackerStrip({
   prState,
   onOpenSession,
 }: PrTrackerStripProps): JSX.Element {
-  const { items, primary, sessions, linkableItems, linkableSessions, refreshContext } = context;
+  const { items, primary, sessions, refreshContext } = context;
   const alreadyLinkedIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
+  const linkedSessionIds = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions]);
   const setWindowMode = useSetAtom(setWindowModeAtom);
   const workspacePath = useAtomValue(prRemoteAtom)?.workspacePath ?? null;
 
   const openSession = (sessionId: string, sessionWorkspaceId?: string) => {
     if (sessionWorkspaceId && workspacePath && sessionWorkspaceId !== workspacePath) {
-      void window.electronAPI?.invoke('workspace:open', sessionWorkspaceId);
+      const title = sessions.find((s) => s.id === sessionId)?.title;
+      void openInProject(sessionWorkspaceId, { kind: 'session', sessionId, title });
       return;
     }
     if (onOpenSession) {
@@ -574,7 +551,7 @@ export function PrTrackerStrip({
 
   const openTrackerItem = (item: TrackerRecord) => {
     if (item.system.workspace && workspacePath && item.system.workspace !== workspacePath) {
-      void window.electronAPI?.invoke('workspace:open', item.system.workspace);
+      void openInProject(item.system.workspace, { kind: 'tracker-item', itemId: item.id });
       return;
     }
     navigateToTrackerItem(item.id);
@@ -620,14 +597,13 @@ export function PrTrackerStrip({
           prNumber={prNumber}
           alreadyLinkedIds={alreadyLinkedIds}
           workspacePath={workspacePath}
-          extraItems={linkableItems}
           onLinked={refreshContext}
         />
         <LinkSessionButton
           remote={remote}
           prNumber={prNumber}
           workspacePath={workspacePath}
-          linkableSessions={linkableSessions ?? []}
+          linkedSessionIds={linkedSessionIds}
           onLinked={refreshContext}
         />
       </div>

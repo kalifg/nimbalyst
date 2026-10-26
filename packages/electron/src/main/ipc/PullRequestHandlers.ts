@@ -51,6 +51,12 @@ import {
 } from '../services/sessionAccessPolicy';
 import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import {
+  resolveWorkspaceForRemote,
+  searchLinkableSessionRows,
+  searchLinkableTrackerRows,
+  type LinkSearchOptions,
+} from '../services/crossProjectLinks';
+import {
   linkPullRequestToSession,
   linkPullRequestToTrackerItem,
   notifySessionLinkedTrackerChanged,
@@ -101,6 +107,48 @@ function emitPrListUpdated(workspacePath: string, remote: string): void {
   }
 }
 
+
+function parseSessionMetadata(raw: unknown): Record<string, any> {
+  if (typeof raw !== 'string') return (raw as Record<string, any>) || {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function toEpochMs(value: unknown): number {
+  return value instanceof Date ? value.getTime() : new Date(value as string).getTime();
+}
+
+function sessionRowToMeta(row: any): SessionMeta {
+  const metadata = parseSessionMetadata(row.metadata);
+  const linkedTrackerIds = readLinkedTrackerItemIds(metadata);
+  const linkedPrs = readLinkedPullRequests(metadata);
+  return {
+    id: row.id,
+    title: row.title || 'Untitled Session',
+    provider: row.provider || 'claude-code',
+    model: row.model || undefined,
+    sessionType: row.session_type || 'session',
+    createdAt: toEpochMs(row.created_at),
+    updatedAt: toEpochMs(row.updated_at),
+    workspaceId: row.workspace_id,
+    worktreeId: row.worktree_id || null,
+    parentSessionId: row.parent_session_id || null,
+    childCount: 0,
+    uncommittedCount: 0,
+    messageCount: 0,
+    isArchived: Boolean(row.is_archived),
+    isPinned: Boolean(row.is_pinned),
+    phase: metadata.phase || undefined,
+    tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
+    linkedTrackerItemIds: linkedTrackerIds.length > 0 ? linkedTrackerIds : undefined,
+    linkedPullRequests: linkedPrs.length > 0 ? linkedPrs : undefined,
+  };
+}
+
+type LinkSearchPayload = { workspacePath: string } & LinkSearchOptions;
 
 /** Resolve the PR's web URL from cache, falling back to a constructed github.com URL. */
 function resolvePrUrl(cached: PullRequestRow | null, remote: string, number: number): string {
@@ -712,9 +760,7 @@ export function registerPullRequestHandlers(): void {
     ): Promise<
       IPCResponse<{
         referencingItems: TrackerRecord[];
-        linkableItems: TrackerRecord[];
         linkedSessions: SessionMeta[];
-        linkableSessions: SessionMeta[];
       }>
     > => {
       if (!payload?.workspacePath || !payload?.remote || !payload?.prNumber) {
@@ -740,7 +786,6 @@ export function registerPullRequestHandlers(): void {
             );
 
         const referencingItems: TrackerRecord[] = [];
-        const linkableItems: TrackerRecord[] = [];
         const referencingItemIds = new Set<string>();
 
         for (const row of trackerRowsResult.rows ?? []) {
@@ -759,8 +804,6 @@ export function registerPullRequestHandlers(): void {
           if (matchesPr) {
             referencingItems.push(record);
             referencingItemIds.add(record.id);
-          } else if (record.primaryType !== 'github-pr' && linkableItems.length < 200) {
-            linkableItems.push(record);
           }
         }
 
@@ -808,70 +851,20 @@ export function registerPullRequestHandlers(): void {
             );
 
         const linkedSessions: SessionMeta[] = [];
-        const linkableSessions: SessionMeta[] = [];
 
         for (const row of sessionRowsResult.rows ?? []) {
-          const rowWs = row.workspace_id as string | undefined;
-          const isSameWs = rowWs ? sameWorkspaceIdentity(rowWs, payload.workspacePath) : false;
-          const isAccessible =
-            isSameWs || (rowWs ? canAccessProjectSessions(payload.workspacePath, rowWs) : false);
-
-          const rawMeta =
-            typeof row.metadata === 'string'
-              ? (() => {
-                  try {
-                    return JSON.parse(row.metadata);
-                  } catch {
-                    return {};
-                  }
-                })()
-              : row.metadata || {};
-          const linkedTrackerIds = readLinkedTrackerItemIds(rawMeta);
-          const linkedPrs = readLinkedPullRequests(rawMeta);
-
-          const isLinkedToPrDirectly = linkedPrs.some(
+          const session = sessionRowToMeta(row);
+          const isLinkedToPrDirectly = (session.linkedPullRequests ?? []).some(
             (pr) => pr.remote === wantedRemote && pr.number === prNumber,
           );
-          const isLinkedViaTracker = linkedTrackerIds.some((id) => referencingItemIds.has(id));
+          const isLinkedViaTracker = (session.linkedTrackerItemIds ?? []).some((id) =>
+            referencingItemIds.has(id),
+          );
           const isLinkedViaWorktree = Boolean(
             row.worktree_id && worktreeIdsForPr.has(row.worktree_id),
           );
-          const isLinked = isLinkedToPrDirectly || isLinkedViaTracker || isLinkedViaWorktree;
-
-          if (!isLinked && !isAccessible) continue;
-
-          const mapped: SessionMeta = {
-            id: row.id,
-            title: row.title || 'Untitled Session',
-            provider: row.provider || 'claude-code',
-            model: row.model || undefined,
-            sessionType: row.session_type || 'session',
-            createdAt:
-              row.created_at instanceof Date
-                ? row.created_at.getTime()
-                : new Date(row.created_at).getTime(),
-            updatedAt:
-              row.updated_at instanceof Date
-                ? row.updated_at.getTime()
-                : new Date(row.updated_at).getTime(),
-            workspaceId: row.workspace_id,
-            worktreeId: row.worktree_id || null,
-            parentSessionId: row.parent_session_id || null,
-            childCount: 0,
-            uncommittedCount: 0,
-            messageCount: 0,
-            isArchived: Boolean(row.is_archived),
-            isPinned: Boolean(row.is_pinned),
-            phase: rawMeta.phase || undefined,
-            tags: Array.isArray(rawMeta.tags) ? rawMeta.tags : undefined,
-            linkedTrackerItemIds: linkedTrackerIds.length > 0 ? linkedTrackerIds : undefined,
-            linkedPullRequests: linkedPrs.length > 0 ? linkedPrs : undefined,
-          };
-
-          if (isLinked) {
-            linkedSessions.push(mapped);
-          } else if (!mapped.isArchived && linkableSessions.length < 150) {
-            linkableSessions.push(mapped);
+          if (isLinkedToPrDirectly || isLinkedViaTracker || isLinkedViaWorktree) {
+            linkedSessions.push(session);
           }
         }
 
@@ -879,9 +872,7 @@ export function registerPullRequestHandlers(): void {
           success: true,
           data: {
             referencingItems,
-            linkableItems,
             linkedSessions,
-            linkableSessions,
           },
         };
       } catch (error: unknown) {
@@ -1125,28 +1116,64 @@ export function registerPullRequestHandlers(): void {
         return { success: false, error: 'workspacePath and remote required' };
       }
       try {
-        const wantedRemote = payload.remote.trim().toLowerCase();
         const db = getDatabase();
-        if (db) {
-          const cached = await db.query<any>(
-            `SELECT DISTINCT workspace_id FROM github_pull_requests WHERE LOWER(remote) = $1 LIMIT 10`,
-            [wantedRemote],
-          );
-          for (const row of cached.rows ?? []) {
-            const candidateWs = row.workspace_id as string | undefined;
-            if (
-              candidateWs &&
-              fs.existsSync(candidateWs) &&
-              (sameWorkspaceIdentity(candidateWs, payload.workspacePath) ||
-                canAccessProjectSessions(payload.workspacePath, candidateWs))
-            ) {
-              return { success: true, data: { workspacePath: candidateWs } };
-            }
-          }
-        }
-        return { success: true, data: { workspacePath: null } };
+        if (!db) throw new Error('Database not initialized');
+        const workspacePath = await resolveWorkspaceForRemote(
+          db,
+          payload.workspacePath,
+          payload.remote,
+          (candidate) =>
+            fs.existsSync(candidate) && canAccessProjectSessions(payload.workspacePath, candidate),
+        );
+        return { success: true, data: { workspacePath } };
       } catch (error: unknown) {
         logger.error('pr:resolve-workspace-for-remote failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  // ----- Link pickers: search every accessible project -----
+
+  safeHandle(
+    'links:search-tracker-items',
+    async (_event, payload: LinkSearchPayload): Promise<IPCResponse<TrackerRecord[]>> => {
+      if (!payload?.workspacePath) {
+        return { success: false, error: 'workspacePath required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const rows = await searchLinkableTrackerRows<any>(
+          db,
+          (candidate) => canAccessProjectSessions(payload.workspacePath, candidate),
+          payload,
+        );
+        return { success: true, data: rows.map((row) => trackerItemToRecord(rowToTrackerItem(row))) };
+      } catch (error: unknown) {
+        logger.error('links:search-tracker-items failed', error);
+        return errorResponse(error);
+      }
+    },
+  );
+
+  safeHandle(
+    'links:search-sessions',
+    async (_event, payload: LinkSearchPayload): Promise<IPCResponse<SessionMeta[]>> => {
+      if (!payload?.workspacePath) {
+        return { success: false, error: 'workspacePath required' };
+      }
+      try {
+        const db = getDatabase();
+        if (!db) throw new Error('Database not initialized');
+        const rows = await searchLinkableSessionRows<any>(
+          db,
+          (candidate) => canAccessProjectSessions(payload.workspacePath, candidate),
+          payload,
+        );
+        return { success: true, data: rows.map(sessionRowToMeta) };
+      } catch (error: unknown) {
+        logger.error('links:search-sessions failed', error);
         return errorResponse(error);
       }
     },

@@ -79,6 +79,7 @@ import {
   initSessionList,
 } from './store/atoms/sessions';
 import { dispatchCreateNewSession } from './store/actions/sessionHistoryActions';
+import { openPullRequestInOwningProject } from './store/actions/openInProject';
 import { NavigationGutter } from './components/NavigationGutter';
 // NOTE: useTabs and useTabNavigation removed - EditorMode manages tabs now
 import type { ContentMode } from './types/WindowModeTypes';
@@ -2248,25 +2249,8 @@ export default function App() {
           });
           return;
         }
-        // Cross-repo PR: resolve an accessible local project with this GitHub remote,
-        // or fall back to opening the GitHub PR URL externally.
-        if (workspacePath && window.electronAPI?.invoke) {
-          void window.electronAPI
-            .invoke('pr:resolve-workspace-for-remote', {
-              workspacePath,
-              remote: detail.remote,
-            })
-            .then((res: { success?: boolean; data?: { workspacePath?: string | null } } | undefined) => {
-              const targetWs = res?.data?.workspacePath;
-              if (targetWs && targetWs !== workspacePath) {
-                void window.electronAPI?.invoke('workspace:open', targetWs);
-                return;
-              }
-              window.open(`https://github.com/${detail.remote}/pull/${detail.prNumber}`, '_blank');
-            })
-            .catch(() => {
-              window.open(`https://github.com/${detail.remote}/pull/${detail.prNumber}`, '_blank');
-            });
+        if (workspacePath) {
+          void openPullRequestInOwningProject(workspacePath, detail.remote, detail.prNumber);
           return;
         }
         setActiveMode('pr-review');

@@ -21,6 +21,7 @@ import { trackerPanelCollapsedAtom, toggleTrackerPanelCollapsedAtom } from '../.
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { setTrackerModeLayoutAtom } from '../../store/atoms/trackers';
 import { prRemoteAtom, navigateToPullRequest } from '../../store/atoms/pullRequests';
+import { openInProject } from '../../store/actions/openInProject';
 import { getRecordPrReferences } from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 
 interface TrackerPanelProps {
@@ -203,7 +204,7 @@ const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNa
 
   const handleClick = useCallback(() => {
     if (!localItem && remoteWorkspacePath) {
-      void window.electronAPI?.invoke?.('workspace:open', remoteWorkspacePath);
+      void openInProject(remoteWorkspacePath, { kind: 'tracker-item', itemId });
       return;
     }
     onNavigate(itemId);

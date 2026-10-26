@@ -27,10 +27,6 @@ export interface PrTrackerContext {
   primary: TrackerRecord | null;
   /** Sessions linked to any referencing item, bound to the PR's worktree, or linked directly to this PR. */
   sessions: SessionMeta[];
-  /** Candidate tracker items (including cross-project accessible items) available to link to this PR. */
-  linkableItems?: TrackerRecord[];
-  /** Candidate AI sessions (including cross-project accessible sessions) available to link to this PR. */
-  linkableSessions?: SessionMeta[];
   /** Trigger an immediate refresh of cross-project context after linking/unlinking. */
   refreshContext?: () => void;
 }
@@ -50,9 +46,7 @@ export function usePrTrackerContext(
   const [crossContext, setCrossContext] = useState<{
     key: string;
     referencingItems: TrackerRecord[];
-    linkableItems: TrackerRecord[];
     linkedSessions: SessionMeta[];
-    linkableSessions: SessionMeta[];
   } | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -87,9 +81,7 @@ export function usePrTrackerContext(
                 success?: boolean;
                 data?: {
                   referencingItems?: TrackerRecord[];
-                  linkableItems?: TrackerRecord[];
                   linkedSessions?: SessionMeta[];
-                  linkableSessions?: SessionMeta[];
                 };
               }
             | undefined,
@@ -98,9 +90,7 @@ export function usePrTrackerContext(
           setCrossContext({
             key: selectionKey,
             referencingItems: res.data.referencingItems ?? [],
-            linkableItems: res.data.linkableItems ?? [],
             linkedSessions: res.data.linkedSessions ?? [],
-            linkableSessions: res.data.linkableSessions ?? [],
           });
         },
       )
@@ -157,28 +147,10 @@ export function usePrTrackerContext(
     return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   }, [items, sessionRegistry, worktreeId, remote, prNumber, activeCross]);
 
-  const linkableSessions = useMemo(() => {
-    const linkedIds = new Set(sessions.map((s) => s.id));
-    const byId = new Map<string, SessionMeta>();
-    sessionRegistry.forEach((session) => {
-      if (!session.isArchived && session.sessionType !== 'workstream' && !linkedIds.has(session.id)) {
-        byId.set(session.id, session);
-      }
-    });
-    for (const session of activeCross?.linkableSessions ?? []) {
-      if (!session.isArchived && session.sessionType !== 'workstream' && !linkedIds.has(session.id) && !byId.has(session.id)) {
-        byId.set(session.id, session);
-      }
-    }
-    return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [sessions, sessionRegistry, activeCross]);
-
   return {
     items,
     primary: items[0] ?? null,
     sessions,
-    linkableItems: activeCross?.linkableItems ?? [],
-    linkableSessions,
     refreshContext,
   };
 }
