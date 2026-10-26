@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Mermaid code blocks in agent replies render as diagrams in the session transcript.
 
 ### Changed
 <!-- Changes to existing functionality go here -->

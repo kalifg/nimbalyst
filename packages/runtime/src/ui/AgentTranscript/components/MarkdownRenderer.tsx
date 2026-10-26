@@ -24,6 +24,7 @@ import {
 } from '../../../utils/appActionLinks';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
+import { MermaidBlock } from './MermaidBlock';
 
 // Inject MarkdownRenderer styles once (for syntax highlighting, scrollbar, and overflow wrapper)
 const injectMarkdownRendererStyles = () => {
@@ -358,6 +359,9 @@ interface MarkdownRendererProps {
   content: string;
   isUser?: boolean;
   isSystemMessage?: boolean;
+  /** Render as a phrasing-content span with no paragraph margins, so short
+   *  prose (a question, an option label) can sit inside buttons and flex rows. */
+  inline?: boolean;
   /** Optional: Open local file links directly in the editor. `location` carries
    *  the `:line[:col]` suffix when the link had one, so the editor can scroll
    *  there instead of opening at the top. */
@@ -589,6 +593,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   content,
   isUser = false,
   isSystemMessage = false,
+  inline = false,
   onOpenFile,
   messageId
 }: MarkdownRendererProps) {
@@ -741,13 +746,23 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           </SyntaxHighlighter>
         );
         if (!isFencedBlock) return syntaxBlock;
-        return isSingleLine
+        const fencedBlock = isSingleLine
           ? <CodeBlockContainer codeString={codeString}>{syntaxBlock}</CodeBlockContainer>
           : (
             <OverflowWrapper persistKey={codeBlockPersistKey(node)} codeString={codeString}>
               {syntaxBlock}
             </OverflowWrapper>
           );
+        if (language.toLowerCase() === 'mermaid') {
+          return (
+            <MermaidBlock
+              source={codeString}
+              fallback={fencedBlock}
+              actions={<CodeBlockCopyButton codeString={codeString} />}
+            />
+          );
+        }
+        return fencedBlock;
       }
 
       // Code block without language
@@ -869,7 +884,9 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
       </h6>
     ),
     // Paragraphs
-    p: ({ node: _node, children, style, ...props }: any) => (
+    p: ({ node: _node, children, style, ...props }: any) => inline ? (
+      <span {...props} style={style}>{children}</span>
+    ) : (
       <p {...props} style={{
         marginTop: '0.5rem',
         marginBottom: '0.5rem',
@@ -1094,7 +1111,22 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
     // Extension overrides applied last so they can replace any of the
     // core component handlers above.
     ...contributions.components,
-  }), [codeBlockPersistKey, trackerReferencePreviewKey, isUser, onOpenFile, contributions.components]);
+  }), [codeBlockPersistKey, trackerReferencePreviewKey, isUser, inline, onOpenFile, contributions.components]);
+
+  const markdown = (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      urlTransform={transcriptUrlTransform}
+      components={components}
+    >
+      {processedContent}
+    </ReactMarkdown>
+  );
+
+  if (inline) {
+    return <span className="markdown-content markdown-content-inline break-words">{markdown}</span>;
+  }
 
   return (
     <div
@@ -1103,14 +1135,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
         color: 'var(--nim-text)'
       }}
     >
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        urlTransform={transcriptUrlTransform}
-        components={components}
-      >
-        {processedContent}
-      </ReactMarkdown>
+      {markdown}
     </div>
   );
 });
