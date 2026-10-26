@@ -121,7 +121,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Rate limit warning (amber) and blocked (red) widgets
 - Scheduled wakeups (agent self-paces via `schedule_wakeup` MCP tool; persists across restarts; banner with Fire now / Cancel; clock icon on session list rows; OS notification on fire; overdue prompt on launch)
 - Transcript with collapsible tool call groups
-- Click-to-copy code blocks
+- Click-to-copy code blocks; `mermaid` fences render as diagrams on desktop, falling back to the code block with the error if the source is invalid
 - Agent file-placement preference -- open file tabs above the transcript or in the right pane
 - Optional MCP status chip showing the session's configured, connected, and missing servers (off by default in Agent Features settings)
 - File `@` mention in input
