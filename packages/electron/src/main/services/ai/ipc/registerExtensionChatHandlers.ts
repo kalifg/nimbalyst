@@ -48,7 +48,7 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     }
 
     // Direct API providers require explicitly configured keys. Agent providers
-    // with their own sign-in flows (Claude Code and OpenAI Codex) do not.
+    // with their own CLI or app sign-in flows do not.
     if (extensionPromptRequiresConfiguredApiKey(provider)) {
       const apiKey = ctx.getApiKeyForProvider(provider, workspacePath);
       if (!apiKey) {

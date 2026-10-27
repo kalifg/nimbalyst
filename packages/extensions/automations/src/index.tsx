@@ -10,7 +10,7 @@ import './styles.css';
 import { AutomationDocumentHeader, setRunNowCallback, setDefinitionChangedCallback } from './components/AutomationDocumentHeader';
 import { AutomationScheduler } from './scheduler/AutomationScheduler';
 import { OutputWriter } from './output/OutputWriter';
-import type { AutomationStatus } from './frontmatter/types';
+import type { AutomationStatus, AutomationProvider } from './frontmatter/types';
 import type { ExtensionAITool, AIToolContext, ExtensionToolResult } from '@nimbalyst/extension-sdk';
 
 // Module-level scheduler reference for sharing between activate() and components
@@ -39,7 +39,7 @@ export async function activate(context: {
       sendPrompt: (options: {
         prompt: string;
         sessionName?: string;
-        provider?: 'claude-code' | 'claude' | 'openai' | 'openai-codex';
+        provider?: AutomationProvider;
         model?: string;
       }) => Promise<{ sessionId: string; response: string }>;
     };

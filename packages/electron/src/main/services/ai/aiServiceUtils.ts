@@ -25,6 +25,7 @@ import { logger } from '../../utils/logger';
 import { getWorkspaceRoots } from '../../utils/store';
 import { isPathInWorkspace } from '../../../shared/pathUtils';
 import { historyManager } from '../../HistoryManager';
+import { resolveProviderAuthRequirement } from './providerAuthRequirement';
 
 export const LOG_PREVIEW_LENGTH = 400;
 
@@ -239,11 +240,11 @@ export function getFileExtensionForAnalytics(filePath: string | undefined): stri
 
 /**
  * Whether the extension `sendPrompt` bridge must require a host-managed API key.
- * Claude Code and OpenAI Codex authenticate through their own signed-in CLI/app
- * sessions, while the direct API providers still require explicitly configured keys.
+ * Signed-in agent providers use their CLI/app login, while direct API providers
+ * still require explicitly configured keys. Unknown provider ids fail closed.
  */
 export function extensionPromptRequiresConfiguredApiKey(provider: AIProviderType): boolean {
-  return provider !== 'claude-code' && provider !== 'openai-codex';
+  return resolveProviderAuthRequirement(provider)?.requiresApiKey ?? true;
 }
 
 /**

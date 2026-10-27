@@ -1,6 +1,7 @@
 import { reservePromptAnswer } from './PromptAnswerReservation';
 import { sessionInbox } from './sessionInboxService';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
+import { resolveWorkspaceProviderEnabled } from './modelEnablementFilter';
 import { SAVED_CREDENTIAL, withoutProviderConfigCredentials } from '../../../shared/providerCredentials';
 import { getProviderCredentials } from '../credentials/providerCredentials';
 /**
@@ -871,22 +872,12 @@ export class AIService {
   private isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
     const providerSettings = this.getSettingsStore().get('providerSettings', {}) as any;
 
-    // Claude Code is enabled by default (undefined means enabled).
-    // This matches the logic in ai:getModels which uses `claudeCodeSettings.enabled !== false`.
-    // Other providers require explicit enabling (undefined means disabled).
-    const globalEnabled = provider === 'claude-code'
-      ? providerSettings[provider]?.enabled !== false
-      : providerSettings[provider]?.enabled ?? false;
-
-    // Check for project-level override
-    if (workspacePath) {
-      const overrides = getAIProviderOverrides(workspacePath);
-      if (overrides?.providers?.[provider]?.enabled !== undefined) {
-        return overrides.providers[provider].enabled;
-      }
-    }
-
-    return globalEnabled;
+    const overrides = workspacePath ? getAIProviderOverrides(workspacePath) : undefined;
+    return resolveWorkspaceProviderEnabled(
+      provider,
+      providerSettings[provider],
+      overrides?.providers?.[provider],
+    );
   }
 
   private async continueQueuedPromptChain(

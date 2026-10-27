@@ -93,7 +93,10 @@ describe('aiServiceUtils', () => {
       ['openai-codex', false],
       ['claude', true],
       ['openai', true],
-      ['openai-codex-acp', true],
+      ['openai-codex-acp', false],
+      ['cursor-agent', false],
+      ['grok-build', false],
+      ['antigravity-gemini-agent', false],
     ] as const)('%s requires a configured key: %s', (provider, expected) => {
       expect(extensionPromptRequiresConfiguredApiKey(provider)).toBe(expected);
     });
