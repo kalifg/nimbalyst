@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Agents can now archive the sessions they spawned, and the sessions under them, once they have read their results; archived sessions can be restored from the session list
 
 ### Changed
 <!-- Changes to existing functionality go here -->

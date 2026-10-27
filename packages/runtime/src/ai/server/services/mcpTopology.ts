@@ -163,6 +163,7 @@ export const HOST_TOOLS: readonly string[] = [
   'get_session_status',
   'get_session_result',
   'list_spawned_sessions',
+  'archive_session',
   'list_worktrees',
   // NOTE: `applyDiff` / `streamContent` are intentionally NOT declared here.
   // They have live CallTool handlers (httpServer switch) + renderer IPC

@@ -147,6 +147,11 @@ interface MetaAgentToolFns {
     metaSessionId: string,
     workspaceId: string
   ) => Promise<string>;
+  archiveSession: (
+    metaSessionId: string,
+    workspaceId: string,
+    targetSessionId: string
+  ) => Promise<string>;
 }
 
 let toolFns: MetaAgentToolFns | null = null;
@@ -481,6 +486,21 @@ export const META_AGENT_TOOL_DEFS: Array<{
       properties: {},
     },
   },
+  {
+    name: "archive_session",
+    description:
+      "Archive a session you spawned, or one that sits under you in the session tree, when you no longer need it (for example after reading a worker's result). This is the same archive as the session list's Archive action: the session and every session under it leave the tree, and the user can restore them from the archived list. Refused for yourself, for sessions outside your tree or workspace, and for a session that is running, waiting for input or has queued prompts (including any session under it): wait for it to finish, then call again. Archived sessions no longer count toward your spawn limits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: {
+          type: "string",
+          description: "The session to archive.",
+        },
+      },
+      required: ["sessionId"],
+    },
+  },
 ];
 
 /**
@@ -509,6 +529,7 @@ const EXTENSION_META_AGENT_ALLOWED_TOOLS = new Set<string>([
   "notify_user",
   "respond_to_prompt",
   "list_spawned_sessions",
+  "archive_session",
 ]);
 
 export function getMetaAgentOpenAITools(): MetaAgentOpenAITool[] {
@@ -600,6 +621,12 @@ export async function dispatchMetaAgentTool(
       return toolFns.respondToPrompt(aiSessionId, effectiveWorkspaceId, (args ?? {}) as RespondToPromptArgs);
     case "list_spawned_sessions":
       return toolFns.listSpawnedSessions(aiSessionId, effectiveWorkspaceId);
+    case "archive_session":
+      return toolFns.archiveSession(
+        aiSessionId,
+        effectiveWorkspaceId,
+        (args?.sessionId as string) ?? ""
+      );
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

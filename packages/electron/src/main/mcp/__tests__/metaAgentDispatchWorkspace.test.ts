@@ -37,10 +37,12 @@ function createFixture() {
 describe('dispatchMetaAgentTool workspace resolution (#1551)', () => {
   let fixture: ReturnType<typeof createFixture>;
   const seen: Array<{ tool: string; workspaceId: string }> = [];
+  const archiveArgs: string[][] = [];
 
   beforeEach(() => {
     clearWorktreeIdentityCache();
     seen.length = 0;
+    archiveArgs.length = 0;
     fixture = createFixture();
 
     const record = (tool: string) => async (_sessionId: string, workspaceId: string) => {
@@ -58,6 +60,11 @@ describe('dispatchMetaAgentTool workspace resolution (#1551)', () => {
       notifyUser: record('notify_user'),
       respondToPrompt: record('respond_to_prompt'),
       listSpawnedSessions: record('list_spawned_sessions'),
+      archiveSession: async (callerId: string, workspaceId: string, targetId: string) => {
+        seen.push({ tool: 'archive_session', workspaceId });
+        archiveArgs.push([callerId, targetId]);
+        return '{}';
+      },
     } as any);
   });
 
@@ -77,12 +84,20 @@ describe('dispatchMetaAgentTool workspace resolution (#1551)', () => {
     await dispatchMetaAgentTool('mcp__nimbalyst-host__create_session', 'caller', fixture.worktree, {});
     await dispatchMetaAgentTool('list_spawned_sessions', 'caller', fixture.worktree, {});
     await dispatchMetaAgentTool('get_session_status', 'caller', fixture.worktree, { sessionId: 'child' });
+    await dispatchMetaAgentTool('archive_session', 'caller', fixture.worktree, { sessionId: 'child' });
 
     expect(seen.map((call) => call.workspaceId)).toEqual([
       fixture.aliasProject,
       fixture.aliasProject,
       fixture.aliasProject,
+      fixture.aliasProject,
     ]);
+  });
+
+  it('hands archive_session the caller and the target session', async () => {
+    await dispatchMetaAgentTool('archive_session', 'caller', fixture.aliasProject, { sessionId: 'child' });
+
+    expect(archiveArgs).toEqual([['caller', 'child']]);
   });
 
   it('leaves a plain project caller on its own spelling', async () => {

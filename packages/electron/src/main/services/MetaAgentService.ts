@@ -22,6 +22,7 @@ import {
   reserveChildSpawnCapacity,
   getSessionStatusRow as querySessionStatusRow,
   getSpawnedSessionRows,
+  assertSessionArchivable,
 } from './metaAgentSessionQueries';
 import { toMillis } from '../utils/timestampUtils';
 import { createWorktreeStore } from './WorktreeStore';
@@ -37,6 +38,7 @@ import { inheritedOwnership, isParentNotificationSuppressed } from './extensionS
 import { childReportingMetadata, resolveChildReporting, type ChildReporting } from './childReporting';
 import { startExtensionSessionService } from './extensionSessions/extensionSessionsService';
 import { broadcastSessionCreated } from './session/broadcastSessionCreated';
+import { archiveSessionSubtree } from './session/archiveSessionSubtree';
 import { extractMessageText, extractUserPrompts } from './metaAgentMessageText';
 import type { NotificationOptions, NotificationResult } from './NotificationService';
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
@@ -292,6 +294,8 @@ export class MetaAgentService {
           this.respondToPrompt(workspaceId, args),
         listSpawnedSessions: (metaSessionId, workspaceId) =>
           this.listSpawnedSessionsJson(metaSessionId, workspaceId),
+        archiveSession: (metaSessionId, workspaceId, targetSessionId) =>
+          this.archiveSessionJson(metaSessionId, workspaceId, targetSessionId),
       });
 
       // MCP consolidation Phase 7: meta-agent tools are served by the unified
@@ -1158,6 +1162,17 @@ export class MetaAgentService {
   private async listSpawnedSessionsJson(metaSessionId: string, workspaceId: string): Promise<string> {
     const sessions = await this.getSpawnedSessions(metaSessionId, workspaceId);
     return JSON.stringify(sessions, null, 2);
+  }
+
+  private async archiveSessionJson(callerSessionId: string, workspaceId: string, targetSessionId: string): Promise<string> {
+    const target = targetSessionId ? await AISessionsRepository.get(targetSessionId) : null;
+    if (!target || !sameWorkspaceIdentity(target.workspacePath, workspaceId)) {
+      throw new Error(`Session ${targetSessionId} not found`);
+    }
+    const workspaceKey = resolveStoredWorkspaceId(target.workspacePath, workspaceId);
+    await assertSessionArchivable(workspaceKey, callerSessionId, targetSessionId);
+    const archivedSessionIds = await archiveSessionSubtree(targetSessionId, workspaceKey);
+    return JSON.stringify({ sessionId: targetSessionId, archived: true, archivedSessionIds }, null, 2);
   }
 
   private async getSpawnedSessions(metaSessionId: string, workspaceId: string): Promise<Array<Record<string, unknown>>> {

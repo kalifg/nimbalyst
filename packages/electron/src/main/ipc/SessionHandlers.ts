@@ -22,7 +22,7 @@ import { trackCreateAiSession } from '../services/analytics/sessionLaunchAnalyti
 import { SessionCommitService } from '../services/SessionCommitService';
 import { getSessionsForFile } from '../services/fileSessionLookup';
 import { normalizeSessionPhaseMetadataUpdate } from '../services/session/sessionPhaseTransition';
-import { destroyProviderForArchivedSession } from '../services/ai/archiveSessionProviderLifecycle';
+import { destroyArchivedSubtreeProviders } from '../services/session/archiveSessionSubtree';
 import { resolveSessionModelSelection } from '../services/ai/sessionModelSelection';
 import { inheritedOwnership, stripOwnerControlledMetadata } from '../services/extensionSessions/sessionOwnership';
 import { readSessionSubtree } from '../services/sessionHierarchy';
@@ -373,16 +373,7 @@ export async function registerSessionHandlers() {
             await AISessionsRepository.updateMetadata(sessionId, updates);
 
             if (updates.isArchived === true) {
-                const subtree = currentSession.workspacePath
-                    ? await readSessionSubtree(database, sessionId, currentSession.workspacePath)
-                    : [{ id: sessionId }];
-                for (const row of subtree) destroyProviderForArchivedSession(
-                    row.id,
-                    (id) => ProviderFactory.destroyProvider(id),
-                    (id, cleanupError) => {
-                        console.error(`[SessionHandlers] Failed to destroy provider for archived session ${id}:`, cleanupError);
-                    }
-                );
+                await destroyArchivedSubtreeProviders(sessionId, currentSession.workspacePath);
             }
 
             // Notify renderer windows so session list state stays in sync without waiting for full refresh.
