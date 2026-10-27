@@ -759,6 +759,12 @@ export class MetaAgentService {
 
     const isolated = args.isolated === true;
     const reporting = resolveChildReporting(args.reporting, args.notifyOnComplete === true);
+    if (isolated && reporting !== 'none') {
+      throw new Error(
+        `isolated=true is for unrelated work you won't follow: it creates a top-level session outside your tree, so it can't use reporting "${reporting}". ` +
+          'For work whose result you need, omit isolated so the session nests under you; for unrelated work, use reporting "none".'
+      );
+    }
 
     const workstreamId = isolated || args.useWorktree ? null : parent.id;
     const promotedParent = false;

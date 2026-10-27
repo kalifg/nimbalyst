@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- An agent that starts an independent session but also asks for its result back now gets an error telling it to nest the worker under itself, instead of the worker landing at the top level of the session tree, away from its parent
 
 ### Fixed
 <!-- Bug fixes go here -->

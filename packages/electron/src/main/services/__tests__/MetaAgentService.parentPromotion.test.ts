@@ -172,6 +172,37 @@ describe('MetaAgentService parent agent_role promotion (NIM-858)', () => {
     expect(fallback.parentSessionId).toBe('grandparent');
   });
 
+  describe('isolated spawns that ask for a report', () => {
+    async function spawn(args: Record<string, unknown>) {
+      const service = MetaAgentService.getInstance();
+      (service as any).aiService = { queuePromptForSession: vi.fn(), triggerQueuedPromptProcessingForSession: vi.fn() };
+      vi.mocked(AISessionsRepository.get).mockResolvedValue(STANDARD_PARENT as any);
+      vi.mocked(database.query).mockClear();
+      return (service as any).spawnSession('standard-parent', '/workspace/path', { prompt: 'do the work', ...args });
+    }
+
+    it.each([
+      ['reporting final', { reporting: 'final' }],
+      ['reporting messages', { reporting: 'messages' }],
+      ['legacy notifyOnComplete', { notifyOnComplete: true }],
+    ])('rejects isolated with %s before creating a row or reserving capacity', async (_label, reportingArgs) => {
+      await expect(spawn({ isolated: true, ...reportingArgs })).rejects.toThrow(/isolated=true.*top-level.*omit isolated.*reporting "none"/s);
+      expect(AISessionsRepository.create).not.toHaveBeenCalled();
+      expect(database.query).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['isolated with reporting none', { isolated: true, reporting: 'none' }],
+      ['isolated with no reporting', { isolated: true }],
+      ['nested with reporting final', { reporting: 'final' }],
+      ['besideCaller with reporting final', { besideCaller: true, reporting: 'final' }],
+    ])('still spawns %s', async (_label, args) => {
+      const result = JSON.parse(await spawn(args));
+      expect(result.sessionId).toBeTruthy();
+      expect(AISessionsRepository.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('reports nested orchestrator completion to its current manager', async () => {
     const service = MetaAgentService.getInstance();
     const ai = { queuePromptForSession: vi.fn(), triggerQueuedPromptProcessingForSession: vi.fn() };

@@ -6,7 +6,7 @@ description: Spin off a new AI session for unrelated work, a fresh continuation,
 
 Spin off a new AI session, e.g. "/launch-new-session and keep going on the tests" or "/launch-new-session to fix that unrelated bug". Pick the mode from what the user asked for:
 
-- **Independent** (`isolated: true`): for work unrelated to the current task, e.g. "fix that other bug", "chase these down separately", "commit it on its own". The new session is a top-level session that shares no files-edited, tabs, or workstream overview with this one. Fire and forget: do not wait for it or check on it.
+- **Independent** (`isolated: true`): for work unrelated to the current task, e.g. "fix that other bug", "chase these down separately", "commit it on its own". The new session is a top-level session that shares no files-edited, tabs, or workstream overview with this one. Fire and forget: do not wait for it or check on it. `isolated: true` with `reporting` of `"final"` or `"messages"` is rejected; if the user wants the result back, it is a Worker.
 
 - **Continuation** (`besideCaller: true`): for the same work in a fresh session, usually to escape a long context. The new session sits beside this one in the session list, so a chain of handoffs stays flat.
 
@@ -28,7 +28,7 @@ When the user types `/launch-new-session [task description]`:
 
 3. **Decide on `useWorktree`.** Default to `false`. The default already inherits the caller's working directory: if the current session is running in a worktree, the spawned session runs in that same worktree (its edits land where the user is looking). Only set `true` when the user's phrasing implies the new session needs its OWN new branch / working directory — e.g. "in a new worktree", "in parallel without conflicts", "without touching my current branch". Note: `isolated` and `useWorktree` are independent — isolated alone still inherits the caller's working directory but separates the session record; combine with `useWorktree: true` to also branch off into a fresh worktree.
 
-4. **Decide on `reporting`.** Omit it (fire and forget) for Independent and Continuation. Use `"final"` for a Worker, or when the user wants the result back in this session ("...and tell me when it's done").
+4. **Decide on `reporting`.** Omit it (fire and forget) for Independent and Continuation. Use `"final"` for a Worker, or when the user wants the result back in this session ("...and tell me when it's done"); in that case drop `isolated` and launch a Worker.
 
 5. **Decide on model.** By default the new session uses the app's global default model. Override only when the user asks for it:
    - If the user names a model ("...with opus", "...using sonnet"), pass that as `model` (e.g. `model: "claude-code:opus"`).
