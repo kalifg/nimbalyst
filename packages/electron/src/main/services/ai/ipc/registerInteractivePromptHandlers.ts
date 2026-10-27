@@ -206,12 +206,12 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         answers: {},
         cancelled: true,
       });
-      for (const window of BrowserWindow.getAllWindows()) {
-        try {
+      try {
+        for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed()) window.webContents.send('ai:askUserQuestionAnswered', { sessionId: resolvedSessionId, questionId });
-        } catch (error) {
-          logger.main.warn(`[AIService] Failed to notify cancelled question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
         }
+      } catch (error) {
+        logger.main.warn(`[AIService] Failed to notify cancelled question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
       }
       return { success: true, staleCleared: true };
     }

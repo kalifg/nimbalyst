@@ -12,13 +12,14 @@ const seams = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   pending: vi.fn(async (..._args: unknown[]) => {}),
   send: vi.fn(),
+  windows: () => [] as unknown[],
   resume: vi.fn(async (..._args: unknown[]) => {}),
   activity: vi.fn(async (..._args: unknown[]) => {}),
 }));
 vi.mock('electron', async () => ({
   app: (await import('../../../../test-stubs/privateUserData')).testApp,
   ipcMain: new EventEmitter(),
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: seams.send } }] },
+  BrowserWindow: { getAllWindows: () => seams.windows() },
 }));
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: (name: string, fn: any) => seams.handlers.set(name, fn) }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: {
@@ -86,6 +87,7 @@ const fields = [{ type: 'editText', id: 'details', label: 'Details', initialText
 beforeEach(() => {
   vi.clearAllMocks();
   seams.rows.length = 0;
+  seams.windows = () => [{ isDestroyed: () => false, webContents: { send: seams.send } }];
   seams.handlers.clear();
   clearTerminalizedAskUserQuestions(sessionId);
   clearReleasedInteractivePrompt(sessionId);
@@ -267,4 +269,15 @@ describe('Cursor released form delivery', () => {
     expect(ipcMain.listenerCount(`ask-user-question:${sessionId}`)).toBe(0);
   });
 
+  it('still closes a stale card when notifying the windows fails', async () => {
+    seams.windows = () => { throw new Error('windows unavailable'); };
+    const questionId = `${promptId}_stale`;
+    registerInteractivePromptHandlers({
+      driveQueuedPrompts: vi.fn(), publishQueueStateToSync: vi.fn(), sendMessageHandler: vi.fn(),
+    } as any);
+    expect(await seams.handlers.get('claude-code:cancel-question')!({}, { sessionId, questionId })).toMatchObject({
+      success: true, staleCleared: true,
+    });
+    expect(await isInteractivePromptClosed(sessionId, questionId)).toBe(true);
+  });
 });
