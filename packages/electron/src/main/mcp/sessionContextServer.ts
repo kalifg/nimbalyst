@@ -11,6 +11,10 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { database } from '../database/PGLiteDatabaseWorker';
 import { findSessionTreeRoot, readSessionSubtree } from '../services/sessionHierarchy';
+import { assertSessionArchivable } from '../services/metaAgentSessionQueries';
+import { destroyProviderForArchivedSession } from '../services/ai/archiveSessionProviderLifecycle';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server';
+import { applySessionBoardUpdate } from './sessionBoardUpdate';
 import {
   AISessionsRepository,
   SessionFilesRepository,
@@ -30,10 +34,6 @@ import {
   LIST_CITABLE_INPUTS_TOOL_SCHEMA,
 } from "../services/pageCitations/listCitableInputs";
 import { handleListCitableInputs } from "../services/pageCitations/listCitableInputsHandler";
-import { ProviderFactory } from "@nimbalyst/runtime/ai/server";
-import { destroyProviderForArchivedSession } from "../services/ai/archiveSessionProviderLifecycle";
-import { applySessionBoardUpdate } from "./sessionBoardUpdate";
-import { assertSessionArchivable } from "../services/metaAgentSessionQueries";
 
 // ─── Utilities ──────────────────────────────────────────────────────
 
