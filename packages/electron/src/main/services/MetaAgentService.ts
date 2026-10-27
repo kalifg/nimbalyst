@@ -1797,10 +1797,17 @@ export class MetaAgentService {
       if (!text) {
         continue;
       }
-      collected.push({
-        direction: message.direction === 'input' ? 'input' : 'output',
+      const entry = {
+        direction: message.direction === 'input' ? 'input' as const : 'output' as const,
         text: text.length > maxPerMessage ? `${text.slice(0, maxPerMessage)}...` : text,
-      });
+      };
+      // Headless agents store their last raw record and then the turn-final
+      // reply row with the same text.
+      const newer = collected.at(-1);
+      if (newer && newer.direction === entry.direction && newer.text === entry.text) {
+        continue;
+      }
+      collected.push(entry);
     }
     return collected.reverse();
   }

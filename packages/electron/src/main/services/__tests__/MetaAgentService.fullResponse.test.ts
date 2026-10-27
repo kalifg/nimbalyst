@@ -185,7 +185,9 @@ describe('MetaAgentService buildSessionResultData full child response (FIX A)', 
 
     expect(data.fullResponse).toBe(reply);
     expect(data.lastResponse).toBe(reply);
-    expect(data.recentMessages.map((m: { text: string }) => m.text)).not.toContain('Let');
+    const recent = data.recentMessages.map((m: { text: string }) => m.text);
+    expect(recent).not.toContain('Let');
+    expect(recent.filter((text: string) => text === reply)).toHaveLength(1);
   });
 });
 
