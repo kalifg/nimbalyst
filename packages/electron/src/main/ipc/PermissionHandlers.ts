@@ -22,7 +22,7 @@ import {
   type WorkspaceRootGroup,
 } from '../utils/store';
 import { logger } from '../utils/logger';
-import { safeHandle } from '../utils/ipcRegistry';
+import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { resolveProjectPath, isWorktreePath } from '../utils/workspaceDetection';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
 
