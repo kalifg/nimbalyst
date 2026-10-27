@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Automations can select Cursor Agent models and use the signed-in CLI without a host API key.
 - Cursor Agent shows how full the context window is when the model name states its size.
 - Cursor Agent replies show only the final answer instead of every step's narration, and its subagents appear in the transcript.
 - Quick Open stops indexing a folder after 200,000 files so a home-sized workspace stays usable.
