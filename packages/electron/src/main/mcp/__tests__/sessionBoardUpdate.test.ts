@@ -5,6 +5,7 @@ import { applySessionBoardUpdate, type SessionBoardDeps } from '../sessionBoardU
 function makeDeps(existing: Record<string, { title: string }> = { 'session-1': { title: 'Review PR 12' } }) {
   const deps = {
     getSession: vi.fn(async (id: string) => existing[id] ?? null),
+    assertArchivable: vi.fn(async (_id: string) => undefined),
     updateMetadata: vi.fn(async () => undefined),
     releaseArchivedSession: vi.fn(async () => undefined),
     notifyRenderer: vi.fn(),
@@ -53,6 +54,28 @@ describe('applySessionBoardUpdate', () => {
     expect(unarchived.text).toBe('Updated "Review PR 12": unarchived');
     expect(deps.updateMetadata).toHaveBeenLastCalledWith('session-1', { isArchived: false });
     expect(deps.releaseArchivedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an archive the caller may not make, before writing anything', async () => {
+    const deps = makeDeps();
+    deps.assertArchivable.mockRejectedValue(new Error('Session session-1 is running. Wait for it to finish'));
+
+    const result = await applySessionBoardUpdate({ sessionId: 'session-1', phase: 'complete', archived: true }, deps);
+
+    expect(result).toEqual({ text: 'Error: Session session-1 is running. Wait for it to finish', isError: true });
+    expect(deps.assertArchivable).toHaveBeenCalledWith('session-1');
+    expect(deps.updateMetadata).not.toHaveBeenCalled();
+    expect(deps.releaseArchivedSession).not.toHaveBeenCalled();
+    expect(deps.notifyRenderer).not.toHaveBeenCalled();
+  });
+
+  it('restores and edits the board without the archive check', async () => {
+    const deps = makeDeps();
+    deps.assertArchivable.mockRejectedValue(new Error('not yours'));
+
+    expect((await applySessionBoardUpdate({ sessionId: 'session-1', archived: false }, deps)).isError).toBe(false);
+    expect((await applySessionBoardUpdate({ sessionId: 'session-1', phase: 'complete' }, deps)).isError).toBe(false);
+    expect(deps.assertArchivable).not.toHaveBeenCalled();
   });
 
   it('does not release providers when the archive write fails', async () => {

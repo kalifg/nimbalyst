@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- Agents can archive or restore another session through `update_session_board`
+- Agents can archive the idle sessions they spawned, or restore a session, through `update_session_board`
 
 ### Changed
 <!-- Changes to existing functionality go here -->

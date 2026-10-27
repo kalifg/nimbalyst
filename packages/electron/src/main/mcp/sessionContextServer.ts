@@ -33,6 +33,7 @@ import { handleListCitableInputs } from "../services/pageCitations/listCitableIn
 import { ProviderFactory } from "@nimbalyst/runtime/ai/server";
 import { destroyProviderForArchivedSession } from "../services/ai/archiveSessionProviderLifecycle";
 import { applySessionBoardUpdate } from "./sessionBoardUpdate";
+import { assertSessionArchivable } from "../services/metaAgentSessionQueries";
 
 // ─── Utilities ──────────────────────────────────────────────────────
 
@@ -860,7 +861,7 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
         archived: {
           type: "boolean",
           description:
-            "true archives the session, false restores it. Omit to leave unchanged.",
+            "true archives the session and everything under it, false restores it. You can archive only sessions you spawned or that sit under you, and only while none of them is running, waiting for input or has queued prompts. The user can restore an archived session from the session list. Omit to leave unchanged.",
         },
       },
       required: ["sessionId"],
@@ -1012,6 +1013,7 @@ export async function dispatchSessionContextTool(
         const { BrowserWindow } = await import("electron");
         const result = await applySessionBoardUpdate(args, {
           getSession: (id) => AISessionsRepository.get(id),
+          assertArchivable: (id) => assertSessionArchivable(workspaceId, aiSessionId, id),
           updateMetadata: (id, payload) => AISessionsRepository.updateMetadata(id, payload),
           releaseArchivedSession: async (id) => {
             const session = await AISessionsRepository.get(id);

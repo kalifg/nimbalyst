@@ -2,6 +2,8 @@ import type { UpdateSessionMetadataPayload } from '@nimbalyst/runtime';
 
 export interface SessionBoardDeps {
   getSession(sessionId: string): Promise<{ title?: string | null } | null>;
+  /** Throws, with a message for the caller, unless the calling session may archive this one. */
+  assertArchivable(sessionId: string): Promise<void>;
   updateMetadata(sessionId: string, payload: UpdateSessionMetadataPayload): Promise<void>;
   /** Releases the live providers of an archived session and its descendants. */
   releaseArchivedSession(sessionId: string): Promise<void>;
@@ -41,6 +43,13 @@ export async function applySessionBoardUpdate(
   const session = await deps.getSession(sessionId);
   if (!session) {
     return failure(`No session found with id "${sessionId}". Use the full id from list_recent_sessions.`);
+  }
+  if (archived) {
+    try {
+      await deps.assertArchivable(sessionId);
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    }
   }
 
   const rendererUpdate: Record<string, unknown> = {};

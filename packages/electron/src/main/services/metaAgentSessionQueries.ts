@@ -9,11 +9,16 @@
  */
 
 import { database as databaseWorker } from '../database/PGLiteDatabaseWorker';
+import { SESSION_DESCENDANTS_CTE } from './sessionHierarchy';
 
 /** Controllable "max parallel" limit: children currently running. */
 const MAX_IN_FLIGHT = 4;
 /** Non-controllable ceiling on children ever created by one parent. */
 const LIFETIME_BACKSTOP = 50;
+
+/** A session that is active, or has a durable pending/executing prompt that will make it so. */
+const SESSION_IN_FLIGHT_SQL = `(status IN ('running', 'waiting_for_input')
+  OR EXISTS (SELECT 1 FROM queued_prompts q WHERE q.session_id = ai_sessions.id AND q.status IN ('pending', 'executing')))`;
 
 export async function getSessionStatusRow(sessionId: string, workspaceId: string): Promise<any | null> {
   const { rows } = await databaseWorker.query<any>(
@@ -60,9 +65,7 @@ export async function assertChildSpawnCapacity(workspaceId: string, metaSessionI
   // portable across both PGLite and better-sqlite3 (see DATABASE.md).
   const { rows } = await db.query<{ in_flight: string; total: string }>(
     `SELECT
-         SUM(CASE WHEN status IN ('running', 'waiting_for_input')
-                   OR EXISTS (SELECT 1 FROM queued_prompts q WHERE q.session_id = ai_sessions.id AND q.status IN ('pending', 'executing'))
-                  THEN 1 ELSE 0 END)::text AS in_flight,
+         SUM(CASE WHEN ${SESSION_IN_FLIGHT_SQL} THEN 1 ELSE 0 END)::text AS in_flight,
          SUM(CASE WHEN CAST(metadata->>'managerReassignedByUser' AS TEXT) IN ('true', '1')
                    AND (metadata->>'originalSpawnerSessionId' IS NULL OR metadata->>'originalSpawnerSessionId' <> created_by_session_id)
                   THEN 0 ELSE 1 END)::text AS total
@@ -86,6 +89,42 @@ export async function assertChildSpawnCapacity(workspaceId: string, metaSessionI
     throw new Error(
       `Meta-agent lifetime spawn backstop reached (${LIFETIME_BACKSTOP} total children spawned by this parent); refusing to spawn more`
     );
+  }
+}
+
+/**
+ * Throws unless `callerId` may archive `targetId`: the target is in the caller's
+ * workspace, is not the caller (or a session the caller sits under), was spawned
+ * by the caller or sits in its tree, and neither it nor anything archived with
+ * it is running or has queued work. Archiving a session archives its subtree.
+ */
+export async function assertSessionArchivable(workspaceId: string, callerId: string, targetId: string, db: Pick<typeof databaseWorker, 'query'> = databaseWorker): Promise<void> {
+  const { rows: subtree } = await db.query<{ id: string; workspace_id: string; created_by_session_id: string | null; in_flight: number | string }>(
+    `${SESSION_DESCENDANTS_CTE}
+     SELECT id, workspace_id, created_by_session_id, CASE WHEN ${SESSION_IN_FLIGHT_SQL} THEN 1 ELSE 0 END AS in_flight
+       FROM ai_sessions
+       WHERE id IN (SELECT id FROM session_subtree)`,
+    [targetId]
+  );
+  const target = subtree.find((row) => row.id === targetId);
+  if (!target || target.workspace_id !== workspaceId) {
+    throw new Error(`Session ${targetId} not found`);
+  }
+  if (subtree.some((row) => row.id === callerId)) {
+    throw new Error('A session cannot archive itself or a session it sits under');
+  }
+  if (target.created_by_session_id !== callerId) {
+    const { rows: underCaller } = await db.query(
+      `${SESSION_DESCENDANTS_CTE} SELECT id FROM session_subtree WHERE id = $2`,
+      [callerId, targetId]
+    );
+    if (!underCaller.length) {
+      throw new Error(`Session ${targetId} is not one of your sessions: you can archive only sessions you spawned or that sit under you`);
+    }
+  }
+  const busy = subtree.find((row) => Number(row.in_flight) > 0);
+  if (busy) {
+    throw new Error(`Session ${busy.id} is running, waiting for input or has queued prompts. Wait for it to finish, then archive again.`);
   }
 }
 
