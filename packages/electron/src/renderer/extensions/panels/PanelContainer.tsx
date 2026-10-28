@@ -11,6 +11,7 @@ import { useSetAtom } from 'jotai';
 import { useTheme } from '../../hooks/useTheme';
 import { createExtensionStorage } from '@nimbalyst/runtime';
 import { createPanelHost, type PanelHostOptions } from './PanelHostImpl';
+import { PanelFileViewer } from './PanelFileViewer';
 import { PanelSessionTranscript } from './PanelSessionTranscript';
 import type { RegisteredPanel } from './PanelRegistry';
 import { setExtensionPanelAIContextAtom } from '../../store/atoms/extensionPanels';
@@ -156,6 +157,7 @@ function PanelContainerInner({
       onClose: closePanel,
       onThemeChange,
       sessionTranscript: panel.sessionAccess ? PanelSessionTranscript : undefined,
+      fileViewer: panel.sessionAccess ? PanelFileViewer : undefined,
     };
 
     return createPanelHost(options);
