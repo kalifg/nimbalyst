@@ -78,6 +78,13 @@ const CATALOG: readonly PermissionDescriptor[] = [
       'Start commands in terminal tabs in this project, read their output, and stop them. The commands run as you, with your shell environment.',
     risk: 'high',
   },
+  {
+    id: 'ai-session-prompt',
+    label: 'Prompt existing AI sessions',
+    description:
+      'Send prompts to existing AI sessions in this project, including sessions this extension did not create. The prompts run under the session\'s own permission mode.',
+    risk: 'high',
+  },
 ] as const;
 
 const CATALOG_BY_ID: Map<ExtensionPermissionId, PermissionDescriptor> = new Map(

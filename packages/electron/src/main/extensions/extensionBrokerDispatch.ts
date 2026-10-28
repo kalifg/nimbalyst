@@ -20,7 +20,10 @@ import { logger } from '../utils/logger';
 import { dispatchMetaAgentTool } from '../mcp/metaAgentServer';
 import { dispatchDevAgentTool } from '../mcp/devAgentTools';
 import { registerBackendTools } from '../mcp/backendToolRegistry';
-import { dispatchExtensionSessionsOp } from '../services/extensionSessions/extensionSessionsService';
+import {
+  dispatchExtensionSessionsOp,
+  sendPromptToWorkspaceSession,
+} from '../services/extensionSessions/extensionSessionsService';
 import { CapabilityDeniedError } from './extensionCapabilityPolicy';
 import { setBackendPanelGutterBadge } from './backendPanelBadges';
 import { dispatchBackendTerminalsOp } from './backendTerminals';
@@ -144,6 +147,15 @@ export async function dispatchBrokerMethod(
           payload.args
         ),
       };
+      return result;
+    }
+    case 'sessionPrompt': {
+      const payload = rawPayload as BrokerPayloads['sessionPrompt'];
+      const result: BrokerResults['sessionPrompt'] = await sendPromptToWorkspaceSession(
+        { extensionId: ctx.extensionId, workspacePath: ctx.workspacePath },
+        payload.sessionId,
+        payload.prompt
+      );
       return result;
     }
     case 'panels': {

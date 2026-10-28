@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Extensions can ask for permission to queue prompts on any existing session in their project, not only sessions they created
 
 ### Changed
 <!-- Changes to existing functionality go here -->

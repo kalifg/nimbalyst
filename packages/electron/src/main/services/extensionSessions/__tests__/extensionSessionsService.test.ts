@@ -33,6 +33,7 @@ import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AI
 import {
   OWNED_SESSIONS_SQL,
   dispatchExtensionSessionsOp,
+  sendPromptToWorkspaceSession,
   setOwnedSessionEventSink,
   startExtensionSessionService,
   summarizeOwnedUsage,
@@ -62,6 +63,55 @@ beforeEach(() => {
   sessions.set('plain', { id: 'plain', workspacePath: WS, sessionType: 'session', metadata: {} });
   sessions.set('mine-elsewhere', { id: 'mine-elsewhere', workspacePath: '/ws/other', metadata: owner(ME) });
   startExtensionSessionService(queue);
+});
+
+describe('sendPromptToWorkspaceSession', () => {
+  beforeEach(() => {
+    sessions.set('review', { id: 'review', workspacePath: WS, sessionType: 'session', metadata: owner('com.pr-sweep') });
+    sessions.set('review-wt', { id: 'review-wt', workspacePath: WS, worktreePath: '/wt/review', sessionType: 'session', metadata: {} });
+    sessions.set('archived', { id: 'archived', workspacePath: WS, sessionType: 'session', isArchived: true, metadata: {} });
+    sessions.set('elsewhere', { id: 'elsewhere', workspacePath: '/ws/other', sessionType: 'session', metadata: {} });
+  });
+
+  it('queues one ordinary prompt on a session the extension does not own, then triggers delivery', async () => {
+    const result = await sendPromptToWorkspaceSession(scope, 'review', '  post this review  ');
+    expect(result).toEqual({ queuedPromptId: 'q-1' });
+    expect(queue.queuePromptForSession).toHaveBeenCalledTimes(1);
+    // Same queue call as an owned sendPrompt: trimmed text, system/automation provenance, no attribution field.
+    expect(queue.queuePromptForSession).toHaveBeenCalledWith('review', 'post this review', undefined, {
+      promptProvenance: { actor: 'system', origin: 'automation' },
+    });
+    expect(queue.triggerQueuedPromptProcessingForSession).toHaveBeenCalledWith('review', WS, 'meta-agent');
+
+    await sendPromptToWorkspaceSession(scope, 'review-wt', 'go');
+    expect(queue.triggerQueuedPromptProcessingForSession).toHaveBeenLastCalledWith('review-wt', '/wt/review', 'meta-agent');
+  });
+
+  it('names the reason for each refusal and queues nothing', async () => {
+    const cases: Array<[string, string, RegExp]> = [
+      ['missing', 'go', /does not exist/],
+      ['elsewhere', 'go', /not in this workspace/],
+      ['archived', 'go', /is archived/],
+      ['theirs-ws', 'go', /workstream container/],
+      ['review', '   ', /prompt is required/],
+      ['review', 'x'.repeat(20_001), /too long/],
+    ];
+    for (const [sessionId, prompt, reason] of cases) {
+      await expect(sendPromptToWorkspaceSession(scope, sessionId, prompt), `${sessionId}`).rejects.toThrow(reason);
+    }
+    await expect(sendPromptToWorkspaceSession(scope, 'review', 42)).rejects.toThrow(/prompt is required/);
+    expect(queue.queuePromptForSession).not.toHaveBeenCalled();
+
+    await sendPromptToWorkspaceSession(scope, 'review', 'x'.repeat(20_000));
+    expect(queue.queuePromptForSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not reachable through the ai-sessions op dispatcher', async () => {
+    await expect(
+      dispatchExtensionSessionsOp(scope, 'sendPromptToWorkspaceSession', { sessionId: 'review', prompt: 'go' })
+    ).rejects.toThrow(/Unknown sessions op/);
+    expect(queue.queuePromptForSession).not.toHaveBeenCalled();
+  });
 });
 
 describe('extension session broker scoping', () => {

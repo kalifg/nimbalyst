@@ -113,6 +113,9 @@ const BROKER_METHOD_PERMISSIONS: {
   // ctx.services.sessions. Every op is scoped to the calling module's own
   // extension id and bound workspace inside extensionSessionsService.
   sessions: 'ai-sessions',
+  // Prompting a session the extension does not own is its own grant, so
+  // `ai-sessions` never reaches it and it reaches no `sessions` op.
+  sessionPrompt: 'ai-session-prompt',
   // Ungated: only the badge on a panel the caller's own manifest declares
   // (see backendPanelBadges.ts), which its panel can already set.
   panels: null,

@@ -256,6 +256,15 @@ export interface BackendSessionsService {
   /** Shallow-merge `patch` into the session's owner metadata bag. A `null` value deletes the key. */
   updateOwnerMetadata(sessionId: string, patch: Record<string, unknown>): Promise<{ ownerMetadata: Record<string, unknown> }>;
   notifyUser(options: NotifyUserOptions): Promise<void>;
+  /**
+   * Queue a prompt on any existing, non-archived session in this workspace,
+   * including sessions this extension does not own. Requires the separate
+   * `ai-session-prompt` permission (`ai-sessions` alone is rejected, and
+   * `ai-session-prompt` unlocks no other method). Delivered when the session
+   * is idle. Throws when the session is missing, in another workspace, or
+   * archived, or when the prompt is empty or over 20,000 characters.
+   */
+  sendPromptToWorkspaceSession(sessionId: string, prompt: string): Promise<{ queuedPromptId: string }>;
   /** Subscribe to settle events for sessions this extension owns in this workspace. Returns an unsubscribe. */
   onSettled(handler: (event: OwnedSessionSettledEvent) => void): () => void;
 }
