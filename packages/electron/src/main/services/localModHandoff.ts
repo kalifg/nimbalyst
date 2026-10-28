@@ -7,16 +7,26 @@ export function assertLocalModWorkAllowed(): void {
       "Nimbalyst is installing an approved local update. Try again after restart."
     );
 }
+/** Returns an idempotent release for work that becomes visible to the activity check before it finishes. */
+export function beginLocalModWork(): () => void {
+  assertLocalModWorkAllowed();
+  inFlight++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inFlight--;
+  };
+}
 export function withLocalModWork<A extends unknown[], R>(
   work: (...args: A) => Promise<R>
 ): (...args: A) => Promise<R> {
   return async (...args) => {
-    assertLocalModWorkAllowed();
-    inFlight++;
+    const release = beginLocalModWork();
     try {
       return await work(...args);
     } finally {
-      inFlight--;
+      release();
     }
   };
 }

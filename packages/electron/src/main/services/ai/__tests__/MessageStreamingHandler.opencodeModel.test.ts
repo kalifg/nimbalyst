@@ -209,6 +209,7 @@ import { MessageStreamingHandler } from "../MessageStreamingHandler";
 import { logger } from '../../../utils/logger';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
 import { resetPushOutcomeWarnings } from '@nimbalyst/runtime/sync/pushOutcome';
+import { acquireLocalModHandoff, localModWorkInFlight } from '../../localModHandoff';
 
 /**
  * OpenCode replaces its whole config on every `initialize`, which is how the
@@ -429,6 +430,39 @@ describe("MessageStreamingHandler OpenCode context usage", () => {
     expect(persisted.contextWindow).toBeUndefined();
     // Compaction reset the context, not what the session has spent.
     expect(persisted.totalTokens).toBe(132);
+  });
+});
+
+describe("MessageStreamingHandler local mod handoff", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.providerFactory.getProvider.mockReturnValue(null);
+  });
+
+  it("holds the install handoff only until the turn is registered as a running agent", async () => {
+    // A running agent is a forceable blocker; holding the handoff for the
+    // whole turn made Force restart impossible while any agent was working.
+    const observed: Record<string, unknown> = {};
+    mocks.stateManager.startSession.mockImplementationOnce(async () => {
+      observed.startup = localModWorkInFlight();
+    });
+    class ObservingProvider extends RecordingProvider {
+      async *sendMessage() {
+        observed.streaming = localModWorkInFlight();
+        const release = acquireLocalModHandoff();
+        observed.handoff = release !== null;
+        release?.();
+        yield* super.sendMessage();
+      }
+    }
+
+    await runTurn({ session: openCodeSession(), provider: new ObservingProvider() });
+    await expect(
+      runTurn({ session: openCodeSession({ id: undefined }), provider: new RecordingProvider() })
+    ).rejects.toThrow("No session ID");
+
+    expect(observed).toEqual({ startup: 1, streaming: 0, handoff: true });
+    expect(localModWorkInFlight()).toBe(0);
   });
 });
 

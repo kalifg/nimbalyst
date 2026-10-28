@@ -1,4 +1,4 @@
-import { withLocalModWork } from '../localModHandoff';
+import { beginLocalModWork } from '../localModHandoff';
 import { claimExternalSessionForLocalExecution } from '../externalSessions/ExternalSessionService';
 import { warnIfUnpublished } from '@nimbalyst/runtime/sync/pushOutcome';
 import type { SessionChange } from '@nimbalyst/runtime/sync/types';
@@ -364,7 +364,19 @@ export class MessageStreamingHandler {
     installScopedProviderListener(this.providerListeners, provider, event, listener);
   }
 
-  handle: SendMessageHandler = withLocalModWork(async (
+  handle: SendMessageHandler = async (...args) => {
+    // Once started, the turn counts as a running agent, which a forced local
+    // mod install may interrupt; only the startup may hold the install handoff.
+    const endStartup = beginLocalModWork();
+    try {
+      return await this.runTurn(endStartup, ...args);
+    } finally {
+      endStartup();
+    }
+  };
+
+  private runTurn = async (
+    endStartup: () => void,
     event: Electron.IpcMainInvokeEvent,
     message: string,
     documentContext?: DocumentContext,
@@ -1216,6 +1228,7 @@ export class MessageStreamingHandler {
       sessionId: session.id,
       workspacePath: session.workspacePath || effectiveWorkspacePath,
     });
+    endStartup();
 
     // Mark session as executing for mobile sync (shows "Running" indicator)
     const syncProvider = getSyncProvider();
@@ -2966,7 +2979,7 @@ export class MessageStreamingHandler {
       // covered by the session-level sweep in `GitOperationLogService`.
       await gitActivityBridge.interruptOutstanding();
     }
-  });
+  };
 
   private async disableParentNotificationsAfterDirectTakeover(session: SessionData): Promise<void> {
     await disableParentNotificationsAfterDirectTakeover(session);
