@@ -50,6 +50,7 @@ describe('automation execution', () => {
 
   afterEach(() => {
     for (const disposable of disposables.splice(0)) disposable.dispose();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -266,4 +267,99 @@ Report status.
       'Automation "Codex Scout" failed: API key not configured for provider openai-codex.',
     );
   });
+
+  it('retries capacity failures and requires a fresh completion receipt before saving output', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-29T18:00:00Z'));
+    const path = 'nimbalyst-local/automations/codex-scout.md';
+    const definition = automationFile().replace('  runCount: 0',
+      '  retry: {maxRetries: 2, delaySeconds: 60}\n  requireCompletionReport: true\n  runCount: 0');
+    const harness = makeHarness([[path, definition]]);
+    const sendPrompt = vi.fn()
+      .mockRejectedValueOnce(new Error('503: model is over capacity'))
+      .mockResolvedValueOnce({ sessionId: 'incomplete', response: "I'll read the entry point." })
+      .mockImplementationOnce(async ({ prompt }: { prompt: string }) => {
+        const receipt = prompt.match(/Completion report file: (.+)/)?.[1];
+        expect(receipt).toBeDefined();
+        harness.files.set(receipt!, JSON.stringify({ outcome: 'completed' }));
+        return { sessionId: 'finished', response: 'Verified digest' };
+      });
+    await activate({ services: { filesystem: harness.filesystem, ui: harness.ui, ai: { sendPrompt } }, subscriptions: disposables });
+    await aiTools.find((t) => t.name === 'automations.run')!.handler({ id: 'codex-scout' }, {} as never);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(parseAutomationStatus(harness.files.get(path)!)?.lastRunStatus).toBe('error');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendPrompt).toHaveBeenCalledTimes(2);
+    expect([...harness.files.keys()].filter((p) => p.endsWith('-output.md'))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sendPrompt).toHaveBeenCalledTimes(3);
+    const status = parseAutomationStatus(harness.files.get(path)!);
+    expect(status).toMatchObject({ lastRunStatus: 'success', runCount: 1, retryAttempt: 0 });
+    expect(status?.lastRunError).toBeUndefined();
+    const history = JSON.parse(harness.files.get('nimbalyst-local/automations/codex-scout/history.json')!);
+    expect(history.map((r: { status: string }) => r.status)).toEqual(['error', 'error', 'success']);
+    expect([...harness.files.values()].some((s) => s.includes('Verified digest'))).toBe(true);
+  });
+
+  it.each(['skipped', 'retry', 'failed'])('keeps a reported %s outcome silent instead of saving progress text', async (outcome) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-29T18:00:00Z'));
+    const path = 'nimbalyst-local/automations/codex-scout.md';
+    const harness = makeHarness([[path, automationFile().replace('  runCount: 0',
+      '  retry: {maxRetries: 1, delaySeconds: 60}\n  requireCompletionReport: true\n  runCount: 0')]]);
+    const sendPrompt = vi.fn(async ({ prompt }: { prompt: string }) => {
+      const receipt = prompt.match(/Completion report file: (.+)/)?.[1];
+      harness.files.set(receipt!, JSON.stringify({ outcome, reason: 'No change or lock busy' }));
+      return { sessionId: 's1', response: "I'll read the entry point." };
+    });
+    await activate({ services: { filesystem: harness.filesystem, ui: harness.ui, ai: { sendPrompt } }, subscriptions: disposables });
+    await aiTools.find((t) => t.name === 'automations.run')!.handler({ id: 'codex-scout' }, {} as never);
+    expect([...harness.files.keys()].filter((p) => p.endsWith('-output.md'))).toEqual([]);
+    const history = JSON.parse(harness.files.get('nimbalyst-local/automations/codex-scout/history.json')!);
+    expect(history[0]).toMatchObject({ status: outcome == 'skipped' ? 'skipped' : 'error', sessionId: 's1' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendPrompt).toHaveBeenCalledTimes(outcome === 'retry' ? 2 : 1);
+  });
+
+
+  it.each(['', 'not-json', '{"outcome":"unknown"}'])('retries an empty response with an invalid receipt: %s', async (report) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-29T18:00:00Z'));
+    const path = 'nimbalyst-local/automations/codex-scout.md';
+    const harness = makeHarness([[path, automationFile().replace('  runCount: 0',
+      '  retry: {maxRetries: 1, delaySeconds: 60}\n  requireCompletionReport: true\n  runCount: 0')]]);
+    const receiptPaths = new Set<string>();
+    const sendPrompt = vi.fn(async ({ prompt }: { prompt: string }) => {
+      const receipt = prompt.match(/Completion report file: (.+)/)![1];
+      receiptPaths.add(receipt);
+      harness.files.set(receipt, report);
+      return { sessionId: 's1', response: '' };
+    });
+    await activate({ services: { filesystem: harness.filesystem, ui: harness.ui, ai: { sendPrompt } }, subscriptions: disposables });
+    await aiTools.find((t) => t.name === 'automations.run')!.handler({ id: 'codex-scout' }, {} as never);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendPrompt).toHaveBeenCalledTimes(2);
+    expect(receiptPaths.size).toBe(2);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(sendPrompt).toHaveBeenCalledTimes(2);
+    expect([...harness.files.keys()].filter((p) => p.endsWith('-output.md'))).toEqual([]);
+  });
+
+
+  it.each([false, true])('accepts a silent completion only with a newly written report: %s', async (writesReport) => {
+    const path = 'nimbalyst-local/automations/codex-scout.md';
+    const harness = makeHarness([[path, automationFile().replace('  runCount: 0',
+      '  requireCompletionReport: true\n  runCount: 0')]]);
+    const output = `nimbalyst-local/automations/codex-scout/${new Date().toISOString().split('T')[0]}-output.md`;
+    const sendPrompt = vi.fn(async ({ prompt }: { prompt: string }) => {
+      harness.files.set(prompt.match(/Completion report file: (.+)/)![1], '{"outcome":"completed"}');
+      if (writesReport) harness.files.set(output, '# Verified report');
+      return { sessionId: 's1', response: '' };
+    });
+    await activate({ services: { filesystem: harness.filesystem, ui: harness.ui, ai: { sendPrompt } }, subscriptions: disposables });
+    await aiTools.find((t) => t.name === 'automations.run')!.handler({ id: 'codex-scout' }, {} as never);
+    expect(parseAutomationStatus(harness.files.get(path)!)?.lastRunStatus).toBe(writesReport ? 'success' : 'error');
+    expect(harness.files.get(output)).toBe(writesReport ? '# Verified report' : undefined);
+  });
+
 });

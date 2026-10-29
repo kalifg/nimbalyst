@@ -59,6 +59,18 @@ export async function activate(context: {
     status: AutomationStatus,
     prompt: string,
   ) => {
+    const completionFile = status.requireCompletionReport
+      ? `nimbalyst-local/automations/.runs/${crypto.randomUUID()}.json`
+      : undefined;
+    if (completionFile) {
+      prompt += `\n\nCompletion report file: ${completionFile}\n` +
+        'Before ending, create this JSON file (including its parent directory) with ' +
+        '{"outcome":"completed|skipped|retry|failed","reason":"short reason"}. ' +
+        'Use completed only after all required work and cleanup succeeds; skipped for a confirmed ' +
+        'intentional no-op; retry when temporary contention prevents the work; failed for a permanent blocker. ' +
+        'Never report completed merely because you started the task. This file is separate from ' +
+        'your final response and does not authorize any outward action.';
+    }
     let response: string;
     let sessionId: string | undefined;
 
@@ -79,12 +91,14 @@ export async function activate(context: {
         sessionId = result.sessionId;
       } catch (err) {
         response = `*Automation "${status.title}" failed at ${new Date().toLocaleString()}.*\n\nError: ${err}`;
-        const written = await outputWriter.write(status, response, target);
+        const error = err instanceof Error ? err.message : String(err);
+        const written = completionFile ? undefined : await outputWriter.write(status, response, target);
         return {
           success: false,
           response,
-          error: err instanceof Error ? err.message : String(err),
-          outputFile: written.path,
+          error,
+          retryable: /\b(overloaded|over capacity|rate.?limit(?:ed)?|429|503|529)\b/i.test(error),
+          outputFile: written?.path,
         };
       }
     } else {
@@ -96,6 +110,33 @@ export async function activate(context: {
         error: 'The AI service is not available. Check that the extension has AI permissions enabled.',
         outputFile: written.path,
       };
+    }
+
+    if (completionFile) {
+      let report: { outcome?: unknown; reason?: unknown };
+      try {
+        report = JSON.parse(await filesystem.readFile(completionFile));
+        if (!report || !['completed', 'skipped', 'retry', 'failed'].includes(report.outcome as string)) {
+          throw new Error('Invalid outcome');
+        }
+      } catch {
+        return { success: false, response: '', sessionId,
+          error: 'The agent ended without a valid completion report.', retryable: true };
+      }
+      if (report.outcome === 'skipped') {
+        return { success: true, response: '', sessionId, skipped: true };
+      }
+      if (report.outcome === 'retry' || report.outcome === 'failed') {
+        return { success: false, response: '', sessionId, retryable: report.outcome === 'retry',
+          error: typeof report.reason === 'string' ? report.reason : 'The agent requested a retry.' };
+      }
+      if (!response.trim()) {
+        const current = await filesystem.fileExists(target.path) ? await filesystem.readFile(target.path) : '';
+        if (!current.trim() || current === target.contentBefore) {
+          return { success: false, response: '', sessionId, retryable: true,
+            error: 'The agent reported completion without producing output.' };
+        }
+      }
     }
 
     const written = await outputWriter.write(status, response, target);
@@ -329,7 +370,8 @@ const runAutomationTool: ExtensionAITool = {
       }
       return {
         success: true,
-        message: `Automation "${id}" has been triggered. Check the output location for results.`,
+        message: result.skipped ? `Automation "${id}" skipped: no output needed.`
+          : `Automation "${id}" has been triggered. Check the output location for results.`,
       };
     } catch (err) {
       return {
@@ -370,7 +412,7 @@ const historyAutomationTool: ExtensionAITool = {
 
     const lines = records.map((r) => {
       const duration = r.durationMs < 1000 ? `${r.durationMs}ms` : `${(r.durationMs / 1000).toFixed(1)}s`;
-      const status = r.status === 'success' ? 'OK' : `FAILED: ${r.error ?? 'unknown'}`;
+      const status = r.status === 'success' ? 'OK' : r.status === 'skipped' ? 'SKIPPED' : `FAILED: ${r.error ?? 'unknown'}`;
       const session = r.sessionId ? ` (session: ${r.sessionId})` : '';
       const output = r.outputFile ? ` -> ${r.outputFile}` : '';
       return `- ${r.timestamp} [${duration}] ${status}${session}${output}`;

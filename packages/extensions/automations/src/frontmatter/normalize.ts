@@ -175,7 +175,20 @@ export function normalizeAutomationStatus(raw: unknown): NormalizedAutomation | 
   if (!raw || typeof raw !== 'object') return null;
 
   const status = raw as AutomationStatus;
-  const { schedule, problem } = normalizeSchedule((status as { schedule?: unknown }).schedule);
+  const { schedule, problem: scheduleProblem } = normalizeSchedule((status as { schedule?: unknown }).schedule);
+
+  let problem = scheduleProblem;
+  const retry = status.retry;
+  if (retry !== undefined && (
+    !retry || !Number.isInteger(retry.maxRetries) || retry.maxRetries < 1 || retry.maxRetries > 5 ||
+    !Number.isInteger(retry.delaySeconds) || retry.delaySeconds < 60 || retry.delaySeconds > 900
+  )) problem = 'retry requires maxRetries from 1 to 5 and delaySeconds from 60 to 900';
+  if (status.requireCompletionReport !== undefined && typeof status.requireCompletionReport !== 'boolean') {
+    problem = 'requireCompletionReport must be a boolean';
+  }
+  if (status.retryAttempt !== undefined && (
+    !Number.isInteger(status.retryAttempt) || status.retryAttempt < 0 || status.retryAttempt > 5
+  )) problem = 'retryAttempt must be an integer from 0 to 5';
 
   return {
     status: { ...status, schedule },

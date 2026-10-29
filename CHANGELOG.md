@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Retry opted-in automations after temporary failures and distinguish silent skips from incomplete runs.
 <!-- New features go here -->
 
 ### Changed
