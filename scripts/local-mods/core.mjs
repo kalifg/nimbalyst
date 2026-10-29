@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   mkdir,
   writeFile,
@@ -37,13 +38,52 @@ export function createSelection(queue, selected) {
   const result = new Map(queue.installed.map((p) => [p.branch, p]));
   for (const branch of selected) {
     const patch = queue.available.find((p) => p.branch === branch);
-    if (!patch)
+    if (patch) result.set(branch, patch);
+    else if (queue.removals?.some((p) => p.branch === branch))
+      result.delete(branch);
+    else
       throw new Error(
         "Selected mod is no longer available. Refresh and review again."
       );
-    result.set(branch, patch);
   }
   return { base: queue.base, patches: sorted(result.values()) };
+}
+const LIVE = ["open", "carried", "local"];
+const UNINSTALLED = "uninstalled-";
+/**
+ * Moves one registry row out of builds (`local` -> `uninstalled-local`) or
+ * back in, keeping the prior status so its revision source is restored too.
+ */
+export async function setModMembership(manifestPath, branch, include) {
+  if (!/^MD\/[a-zA-Z0-9_./-]+$/.test(branch))
+    throw new Error("Invalid mod branch.");
+  const path = await realpath(manifestPath);
+  const lines = (await readFile(path, "utf8")).split("\n");
+  const rows = lines.flatMap((line, i) =>
+    !line.startsWith("#") && line.split("\t")[0] === branch ? [i] : []
+  );
+  if (rows.length !== 1)
+    throw new Error(`${branch} is not listed once in the mod registry.`);
+  const fields = lines[rows[0]].split("\t");
+  const status = fields[3] ?? "";
+  if (include) {
+    const previous = status.startsWith(UNINSTALLED)
+      ? status.slice(UNINSTALLED.length)
+      : "";
+    if (!LIVE.includes(previous))
+      throw new Error(`${branch} is not uninstalled.`);
+    fields[3] = previous;
+  } else {
+    if (!LIVE.includes(status))
+      throw new Error(`${branch} is already not in builds.`);
+    fields[3] = UNINSTALLED + status;
+  }
+  lines[rows[0]] = fields.join("\t");
+  const temp = `${path}.${process.pid}.tmp`;
+  await writeFile(temp, lines.join("\n"), {
+    mode: (await lstat(path)).mode & 0o777,
+  });
+  await rename(temp, path);
 }
 /**
  * "stale" only when the recorded worker process is verifiably gone; a lock
@@ -165,16 +205,22 @@ export async function readQueue(repo, manifestPath, installedManifest) {
   const git = (...args) => run("git", ["-C", repo, ...args]);
   if (!installedManifest?.base || !Array.isArray(installedManifest.patches))
     throw new Error("This app has no local mod manifest.");
-  const available = [];
+  const available = [],
+    uninstalled = [],
+    registry = new Map();
   for (const line of (await readFile(manifestPath, "utf8")).split("\n")) {
     if (!line || line.startsWith("#")) continue;
-    const [branch, issue, pr, status, note] = line.split("\t");
-    if (!["open", "carried", "local"].includes(status)) continue;
+    const [branch, issue, pr, status = "", note] = line.split("\t");
+    registry.set(branch, { status, note });
+    const source = status.startsWith(UNINSTALLED)
+      ? status.slice(UNINSTALLED.length)
+      : status;
+    if (!LIVE.includes(source)) continue;
     if (!/^MD\/[a-zA-Z0-9_./-]+$/.test(branch))
       throw new Error("Invalid mod branch in local manifest.");
-    available.push({
+    (source === status ? available : uninstalled).push({
       branch,
-      sha: (status === "local" ? "refs/heads/" : "refs/remotes/fork/") + branch,
+      sha: (source === "local" ? "refs/heads/" : "refs/remotes/fork/") + branch,
       issue: issue === "-" ? null : issue,
       pr: pr === "-" ? null : pr,
       status,
@@ -210,17 +256,31 @@ export async function readQueue(repo, manifestPath, installedManifest) {
   available.forEach((p, i) => {
     p.sha = resolved[installed.length + i + 2];
   });
-  if (new Set(available.map((p) => p.branch)).size !== available.length)
+  const listed = [...available, ...uninstalled];
+  if (new Set(listed.map((p) => p.branch)).size !== listed.length)
     throw new Error("Duplicate mod branch in local manifest.");
+  for (const p of uninstalled)
+    p.sha = await git("rev-parse", "--verify", "--quiet", p.sha + "^{commit}").catch(
+      () => ""
+    );
   const snapshot = {
     base,
     installed: sorted(installed),
     available: sorted(available),
   };
+  const removals = snapshot.installed
+    .filter((p) => !available.some((a) => a.branch === p.branch))
+    .map((p) => ({
+      ...p,
+      status: registry.get(p.branch)?.status,
+      note: registry.get(p.branch)?.note || p.note,
+    }));
   return {
     ...snapshot,
     id: identity({ ...snapshot, installedBase }),
     installedBase,
+    removals,
+    uninstalled: sorted(uninstalled),
   };
 }
 export async function validateBundle(path, selection, fs = nodeFs) {

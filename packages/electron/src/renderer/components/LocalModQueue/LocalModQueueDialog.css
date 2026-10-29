@@ -205,6 +205,24 @@
   color: var(--nim-warning);
   background: color-mix(in srgb, var(--nim-warning) 12%, transparent);
 }
+.local-mods-pill.removed {
+  color: var(--nim-error);
+  background: color-mix(in srgb, var(--nim-error) 12%, transparent);
+}
+.local-mod-action {
+  display: block;
+  margin: 6px 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nim-primary);
+  font-size: 10px;
+  cursor: pointer;
+}
+.local-mod-action:disabled {
+  color: var(--nim-text-faint);
+  cursor: default;
+}
 .local-mods-pill.success,
 .local-mod-installed-check {
   color: var(--nim-success);

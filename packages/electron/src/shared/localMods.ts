@@ -16,6 +16,10 @@ export interface ModQueue {
   installedBase: string;
   installed: LocalMod[];
   available: LocalMod[];
+  /** Installed mods the registry no longer builds; `status` is their registry status, absent when unlisted. */
+  removals: LocalMod[];
+  /** Registry rows taken out of builds that can be added back; `sha` is empty when the branch is missing. */
+  uninstalled: LocalMod[];
 }
 export type ModPhase =
   | "review"
@@ -92,4 +96,5 @@ export type ModCommand =
       restartWhenIdle: boolean;
       force?: boolean;
     }
+  | { action: "remove" | "restore"; branch: string }
   | { action: "cancel" | "log" | "recovery" };
