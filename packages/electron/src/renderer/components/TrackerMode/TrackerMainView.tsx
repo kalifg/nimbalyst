@@ -85,8 +85,7 @@ import { getRelativeTimeString } from '../../utils/dateFormatting';
 import type { TrackerLinkedSessionOption } from '@nimbalyst/runtime/plugins/TrackerPlugin';
 import { workstreamStateAtom } from '../../store/atoms/workstreamState';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
-import { defaultAgentModelAtom, worktreesFeatureAvailableAtom } from '../../store/atoms/appSettings';
-import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
+import { worktreesFeatureAvailableAtom } from '../../store/atoms/appSettings';
 import { store } from '../../store';
 import { createTrackerItem, isLocalWikiRecord } from '../../services/localWikiTrackerRecords';
 import { deleteLocalWikiItem, refuseLocalWikiArchive } from '../../services/localWikiTrackerWrites';
@@ -108,6 +107,7 @@ import {
 import { setTrackerFavoriteAtom } from '../../store/atoms/trackerPersonalState';
 import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import { WorktreeBaseBranchPicker } from '../AgenticCoding/WorktreeBaseBranchPicker';
+import { useLaunchTrackerSession } from './useLaunchTrackerSession';
 import {
   assertTrackerItemInWorkspace,
   buildTrackerLaunchContext,
@@ -198,11 +198,6 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   }, [pendingWorktreeLaunch, pendingLaunchIsCurrent]);
   const [openFiltersToken, setOpenFiltersToken] = useState(0);
 
-  // User's selected default model. Used by handleLaunchSession so the new
-  // session uses the workspace's configured provider rather than always
-  // falling back to claude-code (which fails for Codex-only installs).
-  // See nimbalyst#176.
-  const defaultModel = useAtomValue(defaultAgentModelAtom);
   const isWorktreesFeatureAvailable = useAtomValue(worktreesFeatureAvailableAtom);
   // Branch from the repo the worktree will actually be created in -- in a
   // multi-root workspace that is not necessarily the primary root.
@@ -446,58 +441,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
     }));
   }, []);
 
-  /** Launch a new AI session linked to a tracker item */
-  const handleLaunchSession = useCallback(async (trackerItemId: string) => {
-    const trackerItem = store.get(trackerItemsMapAtom).get(trackerItemId);
-    try {
-      assertTrackerItemInWorkspace(trackerItem, workspacePath);
-    } catch (err) {
-      errorNotificationService.showError('Session not started', (err as Error).message);
-      return;
-    }
-    try {
-      const trackerContext = buildTrackerLaunchContext(trackerItemId, trackerItem);
-
-      // Derive provider from the user's default model rather than hardcoding
-      // 'claude-code'. Mirrors AgentMode.createNewSession so a Codex-only
-      // workspace launches a Codex session, not a failed claude-code one.
-      // See nimbalyst#176.
-      const sessionId = crypto.randomUUID();
-      const parsedModel = defaultModel ? ModelIdentifier.tryParse(defaultModel) : null;
-      const provider = parsedModel?.provider || 'claude-code';
-      const result = await window.electronAPI.invoke('sessions:create', {
-        session: {
-          id: sessionId,
-          provider,
-          model: defaultModel,
-          title: 'New Session',
-        },
-        workspaceId: workspacePath,
-      });
-      if (result?.success && result?.id) {
-        await window.electronAPI.invoke('tracker:link-session', {
-          trackerId: trackerContext.trackerLinkId,
-          sessionId: result.id,
-        });
-        await window.electronAPI.invoke(
-          'ai:saveDraftInput',
-          result.id,
-          trackerContext.draftInput,
-          workspacePath,
-        );
-
-        // Refresh session list to pick up the new session, then navigate
-        await refreshSessionList();
-        setSelectedWorkstream({
-          workspacePath: workspacePath || '',
-          selection: { type: 'session', id: result.id },
-        });
-        setWindowMode('agent');
-      }
-    } catch (err) {
-      console.error('[TrackerMainView] Failed to launch session:', err);
-    }
-  }, [workspacePath, refreshSessionList, setSelectedWorkstream, setWindowMode, defaultModel]);
+  const handleLaunchSession = useLaunchTrackerSession(workspacePath);
 
   /** Launch a new isolated worktree session linked to a tracker item. */
   const handleLaunchWorktree = useCallback((trackerItemId: string) => {
