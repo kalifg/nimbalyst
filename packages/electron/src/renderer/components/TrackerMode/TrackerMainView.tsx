@@ -1,6 +1,5 @@
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { activeFileRepoPathAtom } from '../../store/atoms/workspaceRepos';
 import { copyToClipboard, MaterialSymbol } from '@nimbalyst/runtime';
 import { TrackerUnreadDot } from '@nimbalyst/runtime/readReceipts/TrackerUnreadDot';
 import type { TrackerIdentity } from '@nimbalyst/runtime';
@@ -75,7 +74,7 @@ import {
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
 import { resolveTrackerWriteAccess } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/trackerLifecycle';
 import { useTrackerBodyPrewarm } from '../../hooks/useTrackerBodyPrewarm';
-import { agentSessionAttentionAtom, setSelectedWorkstreamAtom, sessionRegistryAtom, refreshSessionListAtom, initSessionList } from '../../store/atoms/sessions';
+import { agentSessionAttentionAtom, setSelectedWorkstreamAtom, sessionRegistryAtom, initSessionList } from '../../store/atoms/sessions';
 import {
   trackerItemsMapAtom,
   trackerRelationshipLabelAtom,
@@ -85,7 +84,6 @@ import { getRelativeTimeString } from '../../utils/dateFormatting';
 import type { TrackerLinkedSessionOption } from '@nimbalyst/runtime/plugins/TrackerPlugin';
 import { workstreamStateAtom } from '../../store/atoms/workstreamState';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
-import { worktreesFeatureAvailableAtom } from '../../store/atoms/appSettings';
 import { store } from '../../store';
 import { createTrackerItem, isLocalWikiRecord } from '../../services/localWikiTrackerRecords';
 import { deleteLocalWikiItem, refuseLocalWikiArchive } from '../../services/localWikiTrackerWrites';
@@ -100,21 +98,9 @@ import { orderTrackerItemsByLeverage, READINESS_LEVERAGE_SORT } from './trackerR
 import { useTrackerUnread } from '../../hooks/useTrackerUnread';
 import { SOURCE_FILTER_FIELD, sourceFilterField, splitSourceClause, withSourceClause } from './trackerSourceFilterClause';
 import { TrackerNewMenu } from './TrackerNewMenu';
-import { useGitRepoProbe } from '../../hooks/useGitRepoProbe';
-import {
-  createNewWorktreeSessionActionAtom,
-} from '../../store/actions/sessionHistoryActions';
 import { setTrackerFavoriteAtom } from '../../store/atoms/trackerPersonalState';
-import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
-import { WorktreeBaseBranchPicker } from '../AgenticCoding/WorktreeBaseBranchPicker';
 import { useLaunchTrackerSession } from './useLaunchTrackerSession';
-import {
-  assertTrackerItemInWorkspace,
-  buildTrackerLaunchContext,
-  createTrackerWorktreeSession,
-  isTrackerLaunchForWorkspace,
-  type TrackerLaunchContext,
-} from './trackerSessionLaunch';
+import { useLaunchTrackerWorktree } from './useLaunchTrackerWorktree';
 import { trackTeamAnalyticsEvent } from '../../utils/teamAnalytics';
 import { TrackerQuickAddOverlay } from './TrackerQuickAddOverlay';
 import { confirmTrackerItemDelete } from './confirmTrackerItemDelete';
@@ -190,20 +176,8 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [quickAddType, setQuickAddType] = useState<string | null>(null);
-  const [pendingWorktreeLaunch, setPendingWorktreeLaunch] = useState<TrackerLaunchContext | null>(null);
-  const pendingLaunchIsCurrent = isTrackerLaunchForWorkspace(pendingWorktreeLaunch, workspacePath);
-  // Drop a launch started in another project once the rail switches away from it.
-  useEffect(() => {
-    if (pendingWorktreeLaunch && !pendingLaunchIsCurrent) setPendingWorktreeLaunch(null);
-  }, [pendingWorktreeLaunch, pendingLaunchIsCurrent]);
   const [openFiltersToken, setOpenFiltersToken] = useState(0);
 
-  const isWorktreesFeatureAvailable = useAtomValue(worktreesFeatureAvailableAtom);
-  // Branch from the repo the worktree will actually be created in -- in a
-  // multi-root workspace that is not necessarily the primary root.
-  const activeFileRepoPath = useAtomValue(activeFileRepoPathAtom);
-  const worktreeSourceRepoPath = activeFileRepoPath ?? workspacePath ?? '';
-  const isGitRepo = useGitRepoProbe(workspacePath);
   const presenceByMemberId = useAtomValue(orgPresenceAtomFamily(teamPresenceOrgId ?? ''));
   const agentAttention = useAtomValue(agentSessionAttentionAtom);
   const gitStatus = useAtomValue(gitStatusAtom);
@@ -388,8 +362,6 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   // Navigation atoms for tracker-session linking
   const setSelectedWorkstream = useSetAtom(setSelectedWorkstreamAtom);
   const setWindowMode = useSetAtom(setWindowModeAtom);
-  const refreshSessionList = useSetAtom(refreshSessionListAtom);
-  const createNewWorktreeSession = useSetAtom(createNewWorktreeSessionActionAtom);
 
   /** Navigate to Agent mode and activate a linked session */
   const handleSwitchToAgentMode = useCallback((sessionId: string) => {
@@ -442,45 +414,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   }, []);
 
   const handleLaunchSession = useLaunchTrackerSession(workspacePath);
-
-  /** Launch a new isolated worktree session linked to a tracker item. */
-  const handleLaunchWorktree = useCallback((trackerItemId: string) => {
-    const trackerItem = store.get(trackerItemsMapAtom).get(trackerItemId);
-    try {
-      assertTrackerItemInWorkspace(trackerItem, workspacePath);
-    } catch (err) {
-      errorNotificationService.showError('Session not started', (err as Error).message);
-      return;
-    }
-    setPendingWorktreeLaunch(buildTrackerLaunchContext(trackerItemId, trackerItem));
-  }, [workspacePath]);
-
-  const handleCreateTrackerWorktree = useCallback(async (
-    options: { baseBranch: string; name?: string },
-  ) => {
-    if (!pendingWorktreeLaunch) return;
-
-    try {
-      const sessionId = await createTrackerWorktreeSession(
-        pendingWorktreeLaunch,
-        store.get(activeWorkspacePathAtom),
-        options,
-        createNewWorktreeSession,
-      );
-      if (!sessionId) throw new Error('Worktree session was not created');
-
-      await window.electronAPI.invoke('tracker:link-session', {
-        trackerId: pendingWorktreeLaunch.trackerLinkId,
-        sessionId,
-      });
-      await refreshSessionList();
-      handleSwitchToAgentMode(sessionId);
-      setPendingWorktreeLaunch(null);
-    } catch (err) {
-      console.error('[TrackerMainView] Failed to launch worktree:', err);
-      throw err;
-    }
-  }, [createNewWorktreeSession, handleSwitchToAgentMode, pendingWorktreeLaunch, refreshSessionList]);
+  const { launchWorktree: handleLaunchWorktree, branchPicker } = useLaunchTrackerWorktree(workspacePath);
 
   // Base item sets from atoms
   const activeItems = useAtomValue(trackerItemsByTypeAtom(filterType));
@@ -1021,7 +955,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
         });
       }}
       onLaunchSession={handleLaunchSession}
-      onLaunchWorktree={isWorktreesFeatureAvailable && isGitRepo !== false ? handleLaunchWorktree : undefined}
+      onLaunchWorktree={handleLaunchWorktree}
       onArchive={handleArchiveItem}
       onDelete={handleDeleteItem}
       onOpenItem={handleItemSelect}
@@ -1243,7 +1177,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
               getLinkedSessions={getLinkedSessionOptions}
               onOpenSession={handleSwitchToAgentMode}
               onLaunchSession={handleLaunchSession}
-              onLaunchWorktree={isWorktreesFeatureAvailable && isGitRepo !== false ? handleLaunchWorktree : undefined}
+              onLaunchWorktree={handleLaunchWorktree}
               favoriteItemIds={favoriteItemIds}
               onToggleFavorite={handleToggleFavorite}
               searchQuery={searchQuery}
@@ -1326,7 +1260,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
               getLinkedSessions={getLinkedSessionOptions}
               onOpenSession={handleSwitchToAgentMode}
               onLaunchSession={handleLaunchSession}
-              onLaunchWorktree={isWorktreesFeatureAvailable && isGitRepo !== false ? handleLaunchWorktree : undefined}
+              onLaunchWorktree={handleLaunchWorktree}
               favoriteItemIds={favoriteItemIds}
               onToggleFavorite={handleToggleFavorite}
               currentIdentity={currentIdentity}
@@ -1391,16 +1325,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
         }}
       />
 
-      {workspacePath && pendingWorktreeLaunch && pendingLaunchIsCurrent && (
-        <WorktreeBaseBranchPicker
-          isOpen
-          repoPath={worktreeSourceRepoPath}
-          workspacePath={workspacePath ?? worktreeSourceRepoPath}
-          initialName={pendingWorktreeLaunch.worktreeName}
-          onCreate={handleCreateTrackerWorktree}
-          onCancel={() => setPendingWorktreeLaunch(null)}
-        />
-      )}
+      {branchPicker}
     </>
   );
 };

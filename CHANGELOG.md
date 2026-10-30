@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- A tracker item opened in a tab (for example from its chip in a session) now offers Launch Session, as the Tracker view does, and a launch that fails now says why instead of doing nothing
+- A tracker item opened in a tab (for example from its chip in a session) now offers Launch Session and Launch Worktree, as the Tracker view does, and a launch that fails now says why instead of doing nothing
 
 ### Fixed
 <!-- Bug fixes go here -->
