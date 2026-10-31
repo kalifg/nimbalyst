@@ -220,6 +220,72 @@ describe("local mod requests", () => {
     expect(validation.prompt).toContain("typecheck");
     expect(validation.title).not.toContain("MD/one");
   });
+  it("a failed update clears once the queue it was built from is gone, including after a restart", async () => {
+    const t = await setup();
+    await t.service.command({
+      action: "update",
+      queueId: t.service.state.queue!.id,
+      selected: ["MD/one"],
+    });
+    const { root } = await t.readRequest();
+    await core.writeJson(join(root, "status.json"), {
+      phase: "failed",
+      error: "git failed (1). See the update log.",
+      failure: { stage: "compose", error: "git failed", conflicts: ["a.ts"] },
+    });
+    await t.tick();
+    expect(t.service.state.phase).toBe("failed");
+
+    await writeFile(t.options.manifest, "MD/one\t-\t-\tuninstalled-local\tUseful mod\n");
+    const restored = new LocalModQueueService(t.options);
+    disposers.unshift(() => restored.dispose());
+    await restored.initialize();
+    expect(restored.state).toMatchObject({ phase: "review", logAvailable: false });
+    expect(restored.state.error).toBeUndefined();
+    expect(restored.state.failure).toBeUndefined();
+    expect(restored.state.requestId).toBeUndefined();
+    expect(restored.state.selection).toBeUndefined();
+
+    const next = new LocalModQueueService(t.options);
+    disposers.unshift(() => next.dispose());
+    await next.initialize();
+    expect(next.state.phase).toBe("review");
+    expect(next.state.failure).toBeUndefined();
+    expect(await readFile(join(root, "status.json"), "utf8")).toContain("failed");
+  });
+  it("dismiss clears a current failure but keeps one that still has a recovery app", async () => {
+    const t = await setup();
+    await t.service.command({
+      action: "update",
+      queueId: t.service.state.queue!.id,
+      selected: ["MD/one"],
+    });
+    const { root, request } = await t.readRequest();
+    await core.writeJson(join(root, "status.json"), {
+      phase: "failed",
+      error: "install failed",
+      failure: { stage: "install", error: "install failed", conflicts: [] },
+    });
+    await t.tick();
+    await mkdir(request.previous, { recursive: true });
+    await t.service.refresh();
+    expect(t.service.state.recoveryAvailable).toBe(true);
+    await expect(t.service.command({ action: "dismiss" })).rejects.toThrow(
+      /recovery app/
+    );
+    expect(t.service.state.requestId).toBe(request.id);
+
+    await rm(request.previous, { recursive: true });
+    await t.service.command({ action: "dismiss" });
+    expect(t.service.state.phase).toBe("review");
+    expect(t.service.state.error).toBeUndefined();
+    expect(t.service.state.failure).toBeUndefined();
+    const reopened = new LocalModQueueService(t.options);
+    disposers.unshift(() => reopened.dispose());
+    await reopened.initialize();
+    expect(reopened.state.phase).toBe("review");
+    expect(reopened.state.requestId).toBeUndefined();
+  });
   it("approval only never builds; changed revisions invalidate it without altering the live manifest", async () => {
     const t = await setup();
     const q = t.service.state.queue!;
