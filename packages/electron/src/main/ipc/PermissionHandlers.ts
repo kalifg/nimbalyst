@@ -22,6 +22,10 @@ import {
   type WorkspaceRootGroup,
 } from '../utils/store';
 import { logger } from '../utils/logger';
+import {
+  getDefaultBackendModuleLifecycleDeps,
+  retryBackendModulesAwaitingTrust,
+} from '../extensions/backendModuleLifecycle';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
 import { resolveProjectPath, isWorktreePath } from '../utils/workspaceDetection';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
@@ -178,6 +182,9 @@ export function registerPermissionHandlers(): void {
       // Broadcast using resolved path (parent project for worktrees)
       // This notifies all windows, which will fetch permissions for their own workspace
       broadcastPermissionChange(resolvedPath);
+      void retryBackendModulesAwaitingTrust(getDefaultBackendModuleLifecycleDeps()).catch((error) =>
+        logger.main.error('[PermissionHandlers] Failed to start backend modules after trust:', error)
+      );
       return { success: true };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to trust workspace:', error);
@@ -304,6 +311,11 @@ export function registerPermissionHandlers(): void {
 
       // Broadcast using resolved path (parent project for worktrees)
       broadcastPermissionChange(resolvedPath);
+      if (savedMode !== null) {
+        void retryBackendModulesAwaitingTrust(getDefaultBackendModuleLifecycleDeps()).catch((error) =>
+          logger.main.error('[PermissionHandlers] Failed to start backend modules after trust:', error)
+        );
+      }
       return { success: true };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to set permission mode:', error);

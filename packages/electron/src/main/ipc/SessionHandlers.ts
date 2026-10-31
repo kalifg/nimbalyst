@@ -1132,6 +1132,7 @@ export async function registerSessionHandlers() {
             return { success: false, error: 'Local wiki pages cannot be linked to sessions yet' };
         }
         try {
+            const { createBidirectionalLink, broadcastSessionLinkedTrackers } = await import('../mcp/tools/trackerToolHandlers');
             if (payload.trackerId.startsWith('file:')) {
                 // File-based link: only write to session metadata (no tracker_items row to update)
                 const { getDatabase } = await import('../database/initialize');
@@ -1158,33 +1159,12 @@ export async function registerSessionHandlers() {
                 }
             } else {
                 // DB tracker item: bidirectional link
-                const { createBidirectionalLink, readLinkedTrackerItemIds } = await import('../mcp/tools/trackerToolHandlers');
                 await createBidirectionalLink(payload.trackerId, payload.sessionId);
-                try {
-                    const { getDatabase } = await import('../database/initialize');
-                    const db = getDatabase();
-                    if (db) {
-                        const sessionResult = await db.query<any>(
-                            `SELECT metadata FROM ai_sessions WHERE id = $1`,
-                            [payload.sessionId],
-                        );
-                        if (sessionResult.rows.length > 0) {
-                            const linkedIds = readLinkedTrackerItemIds(sessionResult.rows[0]?.metadata);
-                            const { BrowserWindow } = await import('electron');
-                            for (const win of BrowserWindow.getAllWindows()) {
-                                if (!win.isDestroyed()) {
-                                    win.webContents.send('session-linked-tracker-changed', {
-                                        sessionId: payload.sessionId,
-                                        linkedTrackerItemIds: linkedIds,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                } catch {
-                    // Best-effort broadcast
-                }
             }
+            // The renderer's session registry only learns about the link
+            // from this broadcast; the PR and issue panels resolve sessions
+            // from it.
+            await broadcastSessionLinkedTrackers(payload.sessionId);
             return { success: true };
         } catch (error) {
             console.error('[SessionHandlers] Failed to link tracker item to session:', error);
