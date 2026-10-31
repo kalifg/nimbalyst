@@ -311,7 +311,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   localModsLog: (requestId: string) => ipcRenderer.invoke('local-mods:log-tail', requestId),
   localModsRepairDraft: (requestId: string) => ipcRenderer.invoke('local-mods:repair-draft', requestId),
   localModsLaunchRepair: (input: import('../shared/localMods').ModRepairInput) => ipcRenderer.invoke('local-mods:repair-launch', input),
-  localModsPendingRepair: () => ipcRenderer.invoke('local-mods:repair-pending'),
   localModsCommand: (command: import('../shared/localMods').ModCommand) => ipcRenderer.invoke('local-mods:command', command),
   openLocalMods: () => ipcRenderer.invoke('local-mods:open'),
   getBuildPatches: () => ipcRenderer.invoke('get-build-patches'),

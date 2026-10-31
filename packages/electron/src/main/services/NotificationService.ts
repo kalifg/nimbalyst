@@ -55,6 +55,8 @@ export interface NotificationOptions {
   timeoutType?: 'default' | 'never';
 }
 
+type SessionRoute = Pick<NotificationOptions, 'sessionId' | 'workspacePath' | 'sourceLabel'>;
+
 export type NotificationSkippedReason =
   | 'os_notifications_disabled'
   | 'unsupported'
@@ -349,6 +351,18 @@ class NotificationService {
   }
 
   /**
+   * Bring a session forward exactly as clicking its notification would: in the
+   * window hosting its owning project, switching that window's rail, or opening
+   * the project when no window hosts it.
+   */
+  async openSession(target: SessionNotificationNavigationTarget): Promise<void> {
+    this.handleNotificationClick({
+      ...target,
+      workspacePath: await this.resolveOwningWorkspacePath(target),
+    });
+  }
+
+  /**
    * The workspace a click must route to: the project that owns the session, not
    * whatever directory the agent happened to run in. The session record is the
    * only authority on this -- a worktree path and its project are unrelated
@@ -358,7 +372,7 @@ class NotificationService {
    * the pre-existing behaviour and still routes correctly for the common case
    * of a session that is not in a worktree.
    */
-  private async resolveOwningWorkspacePath(options: NotificationOptions): Promise<string> {
+  private async resolveOwningWorkspacePath(options: SessionRoute): Promise<string> {
     if (!options.sessionId) return options.workspacePath;
 
     try {
@@ -377,7 +391,7 @@ class NotificationService {
   /**
    * Handle notification click - bring window to focus and switch to session
    */
-  private handleNotificationClick(options: NotificationOptions): void {
+  private handleNotificationClick(options: SessionRoute): void {
     // logger.main.info('[NotificationService] Notification clicked:', {
     //   sessionId: options.sessionId,
     //   workspacePath: options.workspacePath,
@@ -537,7 +551,7 @@ class NotificationService {
     return pending;
   }
 
-  private getSourceLabel(options: NotificationOptions): string {
+  private getSourceLabel(options: SessionRoute): string {
     const explicit = options.sourceLabel?.trim();
     if (explicit) return explicit;
 

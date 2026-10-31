@@ -399,6 +399,27 @@ describe('NotificationService agent notifications', () => {
     });
   });
 
+  it('opens a session without a notification through the same routing as a click', async () => {
+    const hosting = makeFakeWindow();
+    mocks.getSession.mockResolvedValue({ id: 'session-direct', workspacePath: '/workspace/alpha' });
+    mocks.findWindowByWorkspace.mockReturnValue(hosting);
+
+    await notificationService.openSession({
+      sessionId: 'session-direct',
+      workspacePath: '/workspace/alpha_worktrees/feature',
+      sourceLabel: 'Repair build',
+    });
+
+    expect(mocks.notificationConstructor).not.toHaveBeenCalled();
+    expect(mocks.findWindowByWorkspace).toHaveBeenCalledWith('/workspace/alpha');
+    expect(hosting.focus).toHaveBeenCalled();
+    expect(hosting.webContents.send).toHaveBeenCalledWith('notification-clicked', {
+      sessionId: 'session-direct',
+      workspacePath: '/workspace/alpha',
+      sourceLabel: 'Repair build',
+    });
+  });
+
   it('falls back to the notified workspace when the session cannot be read', async () => {
     mocks.getSession.mockRejectedValue(new Error('database is closed'));
 

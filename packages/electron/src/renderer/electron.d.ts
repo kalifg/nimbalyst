@@ -360,7 +360,6 @@ interface ElectronAPI {
   localModsLog: (requestId: string) => Promise<import('../shared/localMods').ModLogTail>;
   localModsRepairDraft: (requestId: string) => Promise<import('../shared/localMods').ModRepairDraft>;
   localModsLaunchRepair: (input: import('../shared/localMods').ModRepairInput) => Promise<{ sessionId: string; workspacePath: string }>;
-  localModsPendingRepair: () => Promise<{ sessionId: string; workspacePath: string } | null>;
   localModsCommand: (command: import('../shared/localMods').ModCommand) => Promise<import('../shared/localMods').ModQueueState>;
   openLocalMods: () => Promise<void>;
   getBuildPatches: () => Promise<import('../shared/buildPatches').BuildPatches | null>;
