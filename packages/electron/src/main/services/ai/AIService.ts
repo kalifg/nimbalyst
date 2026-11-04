@@ -1439,6 +1439,7 @@ export class AIService {
           try {
             const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
               cwd: worktreePath,
+              windowsHide: true,
             });
             if (stdout?.trim()) branch = stdout.trim();
           } catch {
