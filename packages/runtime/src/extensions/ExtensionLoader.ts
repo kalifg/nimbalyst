@@ -1041,6 +1041,7 @@ function createExtensionContext(
         provider?: 'claude-code' | 'claude' | 'openai' | 'openai-codex';
         model?: string;
         workspacePath?: string;
+        waitUntilSettled?: boolean;
       }): Promise<{ sessionId: string; response: string }> => {
         const electronAPI = (window as any).electronAPI;
         if (!electronAPI) {
