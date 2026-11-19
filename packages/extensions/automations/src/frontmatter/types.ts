@@ -75,8 +75,14 @@ export interface AutomationStatus {
   provider?: AutomationProvider;
   /** Model ID to use (e.g. 'claude-code:opus', 'openai-codex:gpt-5.6-sol') */
   model?: string;
+  /** Opt in only when rerunning this workflow is safe. */
+  retry?: { maxRetries: number; delaySeconds: number };
+  /** Require the agent to report completed, skipped or retry to a unique file. */
+  requireCompletionReport?: boolean;
+  /** Retries already scheduled for the current occurrence; zero after it ends. */
+  retryAttempt?: number;
   lastRun?: string;
-  lastRunStatus?: 'success' | 'error';
+  lastRunStatus?: 'success' | 'error' | 'skipped';
   lastRunError?: string;
   nextRun?: string;
   runCount: number;
@@ -89,7 +95,7 @@ export interface ExecutionRecord {
   id: string;
   timestamp: string;
   durationMs: number;
-  status: 'success' | 'error';
+  status: 'success' | 'error' | 'skipped';
   error?: string;
   sessionId?: string;
   outputFile?: string;

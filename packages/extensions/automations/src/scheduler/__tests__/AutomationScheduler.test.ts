@@ -459,4 +459,52 @@ describe('AutomationScheduler malformed schedule handling', () => {
 
     scheduler.dispose();
   });
+
+  it('persists bounded retries across restart and never retries permanent failures', async () => {
+    const path = 'nimbalyst-local/automations/retry.md';
+    const definition = automationFile({ id: 'retry', scheduleYaml: '    type: interval\n    intervalMinutes: 60' })
+      .replace('  runCount: 0', '  retry: {maxRetries: 2, delaySeconds: 60}\n  runCount: 0');
+    const fs = makeFs({ [path]: definition });
+    const transient = vi.fn(async () => ({ success: false as const, response: '', error: 'overloaded', retryable: true }));
+    let scheduler = new AutomationScheduler(fs, makeUi());
+    scheduler.setOnFire(transient);
+    await scheduler.initialize();
+    await scheduler.runNow(path);
+    scheduler.dispose();
+    scheduler = new AutomationScheduler(fs, makeUi());
+    scheduler.setOnFire(transient);
+    await scheduler.initialize();
+    await scheduler.rescan();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transient).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(transient).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(transient).toHaveBeenCalledTimes(3);
+    const permanent = vi.fn(async () => ({ success: false as const, response: '', error: 'not authenticated' }));
+    scheduler.setOnFire(permanent);
+    await scheduler.runNow(path);
+    expect(parseAutomationStatus(fs.files.get(path)!)?.lastRunError).toBe('not authenticated');
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(transient).toHaveBeenCalledTimes(3);
+    expect(permanent).toHaveBeenCalledTimes(1);
+    scheduler.dispose();
+  });
+
+  it('cancels a pending retry when disabled and coalesces concurrent manual runs', async () => {
+    const path = 'nimbalyst-local/automations/retry.md';
+    const fs = makeFs({ [path]: automationFile({ id: 'retry', scheduleYaml: '    type: interval\n    intervalMinutes: 60' })
+      .replace('  runCount: 0', '  retry: {maxRetries: 2, delaySeconds: 60}\n  runCount: 0') });
+    const scheduler = new AutomationScheduler(fs, makeUi());
+    const fire = vi.fn(async () => ({ success: false as const, response: '', error: 'busy', retryable: true }));
+    scheduler.setOnFire(fire);
+    await scheduler.initialize();
+    await Promise.all([scheduler.runNow(path), scheduler.runNow(path)]);
+    expect(fire).toHaveBeenCalledTimes(1);
+    fs.files.set(path, fs.files.get(path)!.replace('enabled: true', 'enabled: false'));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(fire).toHaveBeenCalledTimes(1);
+    scheduler.dispose();
+  });
+
 });

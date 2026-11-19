@@ -342,7 +342,9 @@ export const AutomationDocumentHeader: React.FC<DocumentHeaderComponentProps> = 
 
         {/* Status info */}
         {status.lastRun && (
-          <span className="automation-header__status-text">
+          <span className="automation-header__status-text" title={status.retryAttempt
+            ? `Retry ${status.retryAttempt} scheduled for ${status.nextRun}. ${status.lastRunError ?? ''}`
+            : status.lastRunError}>
             <span className="material-symbols-outlined" style={{
               fontSize: 14,
               color: status.lastRunStatus === 'success' ? 'var(--nim-success, #4ade80)' :
@@ -383,9 +385,9 @@ export const AutomationDocumentHeader: React.FC<DocumentHeaderComponentProps> = 
                       fontSize: 14,
                       color: r.status === 'success'
                         ? 'var(--nim-success, #4ade80)'
-                        : 'var(--nim-error, #ef4444)',
+                        : r.status === 'skipped' ? 'var(--nim-text-faint, #808080)' : 'var(--nim-error, #ef4444)',
                     }}>
-                      {r.status === 'success' ? 'check_circle' : 'error'}
+                      {r.status === 'success' ? 'check_circle' : r.status === 'skipped' ? 'skip_next' : 'error'}
                     </span>
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {formatRelativeTime(r.timestamp)}

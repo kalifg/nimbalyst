@@ -74,9 +74,8 @@ export function updateAutomationStatus(
     // so stale fields from a different schedule type don't persist
     const merged = { ...current };
     for (const [key, value] of Object.entries(updates)) {
-      if (value !== undefined) {
-        merged[key] = value;
-      }
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
     }
     parsed.automationStatus = merged;
 

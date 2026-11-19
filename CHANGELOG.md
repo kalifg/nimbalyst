@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Retry opted-in automations after temporary failures and distinguish silent skips from incomplete runs.
 <!-- New features go here -->
 - Cmd+Option+L jumps to the next session waiting on you (an open question or unread result), cycling through them.
 - Local macOS builds can install an approved staged update on the next intentional restart.

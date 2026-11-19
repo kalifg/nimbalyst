@@ -40,6 +40,7 @@ export type AutomationFireResult =
   | {
       success: true;
       response: string;
+      skipped?: boolean;
       sessionId?: string;
       outputFile?: string;
       /** The agent wrote outputFile itself; the final message was not saved over it. */
@@ -49,6 +50,8 @@ export type AutomationFireResult =
       success: false;
       response: string;
       error: string;
+      retryable?: boolean;
+      sessionId?: string;
       outputFile?: string;
     };
 
@@ -249,9 +252,20 @@ export class AutomationScheduler {
     const activeRun = this.activeRuns.get(filePath);
     if (activeRun) return activeRun;
 
+    const automation = this.automations.get(filePath);
+    if (automation) this.clearTimer(automation);
     const run = this.startRun(filePath).finally(() => {
       if (this.activeRuns.get(filePath) === run) {
         this.activeRuns.delete(filePath);
+      }
+      const tracked = this.automations.get(filePath);
+      if (tracked && !this.disposed) {
+        this.clearTimer(tracked);
+        tracked.nextRunAt = this.resolveNextRunAt(tracked.status);
+        if (tracked.nextRunAt !== null && tracked.nextRunAt <= Date.now()) {
+          tracked.nextRunAt = calculateNextRun(tracked.status.schedule)?.getTime() ?? null;
+        }
+        this.scheduleNext(tracked);
       }
     });
     this.activeRuns.set(filePath, run);
@@ -351,17 +365,6 @@ export class AutomationScheduler {
         }
 
         await this.runNow(automation.filePath);
-
-        // Compute the next target from a fresh now (a single overdue run catches
-        // up, then cadence resumes going forward).
-        const next = calculateNextRun(automation.status.schedule);
-        automation.nextRunAt = next ? next.getTime() : null;
-        // Re-arm through scheduleNext so the enabled check sits on the only path
-        // that arms a timer — a run that finishes after a disable must not
-        // resurrect the chain. A null target means the schedule can never fire
-        // again, so stay unarmed rather than letting scheduleNext fall back to a
-        // stale persisted nextRun.
-        if (automation.nextRunAt !== null) this.scheduleNext(automation);
       } catch (err) {
         console.error(`[Automations] Timer for ${automation.filePath} failed:`, err);
         this.clearTimer(automation);
@@ -415,7 +418,7 @@ export class AutomationScheduler {
     content: string,
     status: AutomationStatus,
   ): Promise<AutomationStatus> {
-    if (!status.nextRun || !status.lastRun) return status;
+    if (!status.nextRun || !status.lastRun || status.retryAttempt) return status;
 
     const nextRunAt = Date.parse(status.nextRun);
     const lastRunAt = Date.parse(status.lastRun);
@@ -457,6 +460,9 @@ export class AutomationScheduler {
     try {
       // Read fresh content to get the latest prompt
       const content = await this.fs.readFile(filePath);
+      const parsed = parseAutomation(content);
+      if (!parsed || parsed.problem) throw new Error(parsed?.problem ?? 'Invalid automation definition.');
+      status = parsed.status;
       const prompt = extractPromptBody(content);
 
       // Claim this scheduled occurrence before starting the AI session. The
@@ -482,21 +488,25 @@ export class AutomationScheduler {
       const durationMs = Date.now() - startTime;
 
       if (!result.success) {
-        await this.recordFailure(filePath, status, result.error, durationMs, result.outputFile);
-        this.ui.showError(`Automation "${status.title}" failed: ${result.error}`);
+        const retryAt = await this.recordFailure(filePath, status, result.error, durationMs,
+          result.outputFile, result.retryable, result.sessionId);
+        if (retryAt) this.ui.showWarning(`Automation "${status.title}" will retry at ${retryAt}: ${result.error}`);
+        else this.ui.showError(`Automation "${status.title}" failed: ${result.error}`);
         return result;
       }
 
       // Update frontmatter with run results
       const now = new Date().toISOString();
+      const runStatus = result.skipped ? 'skipped' as const : 'success' as const;
       const nextRun = calculateNextRun(status.schedule);
       const freshContent = await this.fs.readFile(filePath);
       const updated = updateAutomationStatus(freshContent, {
         lastRun: now,
-        lastRunStatus: 'success',
+        lastRunStatus: runStatus,
         lastRunError: undefined,
+        retryAttempt: 0,
         nextRun: nextRun?.toISOString(),
-        runCount: (status.runCount ?? 0) + 1,
+        runCount: (status.runCount ?? 0) + (result.skipped ? 0 : 1),
       });
       await this.fs.writeFile(filePath, updated);
 
@@ -505,7 +515,7 @@ export class AutomationScheduler {
         id: `run_${Date.now()}`,
         timestamp: now,
         durationMs,
-        status: 'success',
+        status: runStatus,
         sessionId: result.sessionId,
         outputFile: result.outputFile,
         outputWrittenByAgent: result.outputWrittenByAgent,
@@ -517,14 +527,15 @@ export class AutomationScheduler {
         completedTracked.status = {
           ...completedTracked.status,
           lastRun: now,
-          lastRunStatus: 'success',
+          lastRunStatus: runStatus,
           lastRunError: undefined,
+          retryAttempt: 0,
           nextRun: nextRun?.toISOString(),
-          runCount: (status.runCount ?? 0) + 1,
+          runCount: (status.runCount ?? 0) + (result.skipped ? 0 : 1),
         };
       }
 
-      this.ui.showInfo(`Automation "${status.title}" completed. Output: ${result.response.slice(0, 100)}...`);
+      if (!result.skipped) this.ui.showInfo(`Automation "${status.title}" completed. Output: ${result.response.slice(0, 100)}...`);
       return result;
     } catch (err) {
       const durationMs = Date.now() - startTime;
@@ -545,7 +556,9 @@ export class AutomationScheduler {
     error: string,
     durationMs: number,
     outputFile?: string,
-  ): Promise<void> {
+    retryable = false,
+    sessionId?: string,
+  ): Promise<string | undefined> {
     try {
       const now = new Date().toISOString();
       // Recording a failure must never depend on the thing that failed. When a
@@ -567,14 +580,22 @@ export class AutomationScheduler {
         durationMs,
         status: 'error',
         error,
+        sessionId,
         outputFile,
       });
-
       const freshContent = await this.fs.readFile(filePath);
+      const parsed = parseAutomation(freshContent);
+      const fresh = parsed && !parsed.problem ? parsed.status : undefined;
+      const attempt = status.retryAttempt ?? 0;
+      const canRetry = retryable && fresh?.enabled && fresh.retry && attempt < fresh.retry.maxRetries;
+      const retryAttempt = canRetry ? attempt + 1 : 0;
+      if (canRetry) nextRun = new Date(Date.now() + Math.min(fresh.retry!.delaySeconds * 2 ** attempt, 900) * 1000);
+      const retryAt = canRetry ? nextRun?.toISOString() : undefined;
       const updated = updateAutomationStatus(freshContent, {
         lastRun: now,
         lastRunStatus: 'error',
         lastRunError: error,
+        retryAttempt,
         nextRun: nextRun?.toISOString(),
       });
       await this.fs.writeFile(filePath, updated);
@@ -586,9 +607,11 @@ export class AutomationScheduler {
           lastRun: now,
           lastRunStatus: 'error',
           lastRunError: error,
+          retryAttempt,
           nextRun: nextRun?.toISOString(),
         };
       }
+      return retryAt;
     } catch (recordError) {
       console.error('[Automations] Failed to record automation error:', recordError);
     }

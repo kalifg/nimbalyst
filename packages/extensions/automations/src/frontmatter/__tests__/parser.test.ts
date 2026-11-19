@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import {
+  parseAutomation,
   parseAutomationStatus,
   hasAutomationStatus,
   updateAutomationStatus,
@@ -81,4 +82,21 @@ describe('automations parser - CRLF tolerance (#68)', () => {
     expect(parseAutomationStatus('# Just a heading\n')).toBeNull();
     expect(parseAutomationStatus('# Just a heading\r\n')).toBeNull();
   });
+
+  it('removes the previous failure when a retry succeeds', () => {
+    const failed = updateAutomationStatus(buildLfContent(), { lastRunError: 'overloaded' });
+    expect(parseAutomationStatus(failed)?.lastRunError).toBe('overloaded');
+    expect(parseAutomationStatus(updateAutomationStatus(failed, { lastRunError: undefined }))?.lastRunError).toBeUndefined();
+  });
+
+  it.each([
+    'retry: {maxRetries: 100, delaySeconds: 60}',
+    'retry: {maxRetries: 2, delaySeconds: 0}',
+    'retryAttempt: -1',
+    'requireCompletionReport: "yes"',
+  ])('holds invalid retry settings: %s', (field) => {
+    const content = buildLfContent().replace('  enabled: true', `  enabled: true\n  ${field}`);
+    expect(parseAutomation(content)?.problem).toBeTruthy();
+  });
+
 });
