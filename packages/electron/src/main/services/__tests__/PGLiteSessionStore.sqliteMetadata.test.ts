@@ -312,6 +312,7 @@ it('lists and searches sessions from projected metadata, never the whole blob', 
       phase: 'validating',
       tags: ['bug-fix', 'electron'],
       linkedTrackerItemIds: ['bug_1'],
+      linkedPullRequests: [{ remote: 'owner/repo', number: 42 }],
       tokenUsage: { totalTokens: 10, currentContext: { tokens: 5, contextWindow: 100 } },
       currentTasks: Array.from({ length: 50 }, (_, i) => ({ taskId: `t${i}`, summary: 'x'.repeat(1000) })),
     })],
@@ -338,6 +339,8 @@ it('lists and searches sessions from projected metadata, never the whole blob', 
     linkedTrackerItemIds: ['bug_1'],
     contextUsage: { tokens: 5, contextWindow: 100 },
   });
+  const [restored] = projectSessionList([listed], new Map()).map(s => sessionListMetadata(s, '/p'));
+  expect(restored.linkedPullRequests).toEqual([{ remote: 'owner/repo', number: 42 }]);
   const [found] = await store.search('/p', 'Projection probe');
   expect(found.contextUsage).toEqual({ tokens: 5, contextWindow: 100 });
 
