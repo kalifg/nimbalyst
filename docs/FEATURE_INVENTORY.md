@@ -427,6 +427,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 ## Automations
 
 - Scheduled recurring AI tasks via markdown files with YAML frontmatter
+- Cursor Agent automation models use the signed-in CLI, with global/workspace provider toggles respected
 - Schedule types: interval, daily, weekly
 - Output modes: new-file, append, replace
 - Manual run option

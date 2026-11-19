@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { CLAUDE_CODE_VARIANTS, ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
-import { isModelEnabled, resolveProviderEnabled } from '../modelEnablementFilter';
+import { isModelEnabled, resolveProviderEnabled, resolveWorkspaceProviderEnabled } from '../modelEnablementFilter';
+
+vi.mock('../headlessAgentAvailability', () => ({
+  isHeadlessAgentAvailable: vi.fn((provider: string) => provider === 'cursor-agent'),
+}));
 
 /**
  * The gate that once hid Fable 5 from the picker (NIM-1486). These lock in the
@@ -109,5 +113,28 @@ describe('resolveProviderEnabled', () => {
     for (const provider of ['claude', 'openai', 'lmstudio', 'opencode']) {
       expect(resolveProviderEnabled(provider, undefined)).toBe(false);
     }
+  });
+});
+
+
+describe('resolveWorkspaceProviderEnabled', () => {
+  it('permits a detected Cursor login without a saved provider toggle', () => {
+    expect(resolveWorkspaceProviderEnabled('cursor-agent', undefined)).toBe(true);
+  });
+
+  it('preserves explicit global and workspace disablement', () => {
+    expect(resolveWorkspaceProviderEnabled('cursor-agent', { enabled: false })).toBe(false);
+    expect(resolveWorkspaceProviderEnabled('cursor-agent', undefined, { enabled: false })).toBe(false);
+    expect(resolveWorkspaceProviderEnabled('cursor-agent', { enabled: true }, { enabled: false })).toBe(false);
+  });
+
+  it('lets an explicit workspace setting override the global default', () => {
+    expect(resolveWorkspaceProviderEnabled('cursor-agent', { enabled: false }, { enabled: true })).toBe(true);
+    expect(resolveWorkspaceProviderEnabled('openai', undefined, { enabled: true })).toBe(true);
+    expect(resolveWorkspaceProviderEnabled('openai', undefined, {})).toBe(false);
+  });
+
+  it('does not auto-enable an unavailable CLI', () => {
+    expect(resolveWorkspaceProviderEnabled('grok-build', undefined)).toBe(false);
   });
 });
