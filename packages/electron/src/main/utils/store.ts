@@ -1,4 +1,5 @@
 import type { StoredProjectAppearance } from '../../shared/projectAppearance';
+import { normalizePromptTemplateOverride, type PromptTemplateId, type PromptTemplateOverride } from '../../shared/promptTemplates';
 import { normalizeAIProviderOverrides } from './normalizeAIProviderOverrides';
 export { normalizeAIProviderOverrides } from './normalizeAIProviderOverrides';
 import { getProviderCredentials, subscribeProviderCredentialChanges } from '../services/credentials/providerCredentials';
@@ -179,6 +180,10 @@ interface AppStoreSchema {
   // Default GitHub CLI account login for PR review. A per-project
   // override lives on WorkspaceState.prReviewGhAccountOverride.
   prReviewDefaultGhAccount?: string;
+  // Global level of the configurable panel prompts (shared/promptTemplates.ts).
+  // Projects layer WorkspaceState.promptTemplateOverrides and
+  // `.nimbalyst/prompts/<id>.md` on top.
+  promptTemplates?: Partial<Record<PromptTemplateId, PromptTemplateOverride>>;
   // Analytics
   analyticsEnabled?: boolean;
   // User onboarding
@@ -737,6 +742,10 @@ export interface WorkspaceState {
   // Default base for new worktrees created without an explicit base (#1958).
   // Unset means 'remote-default'. See services/worktreeBaseBranch.ts.
   worktreeDefaultBase?: WorktreeDefaultBaseSetting;
+  // "Just for me" level of the configurable panel prompts: private to this
+  // install, never written to the repository. The shared level is the
+  // committed `.nimbalyst/prompts/<id>.md`.
+  promptTemplateOverrides?: Partial<Record<PromptTemplateId, PromptTemplateOverride>>;
   // Privileged extension capability grants scoped to this workspace.
   // Global-scope grants live on AppStoreSchema.extensionPermissionGrantsGlobal.
   // See packages/electron/src/main/extensions/permissionGrantStore.ts for the
@@ -1056,6 +1065,7 @@ function createDefaultWorkspaceState(workspacePath: string): WorkspaceState {
     localKeyPrefix: undefined,
     localKeyCounter: undefined,
     trackerIdentityRecoveryAttempted: undefined,
+    promptTemplateOverrides: undefined,
     lastUpdated: Date.now(),
   };
 }
@@ -1806,6 +1816,37 @@ export function setWorktreeDefaultBase(workspacePath: string, setting: WorktreeD
     } else {
       delete workspace.worktreeDefaultBase;
     }
+  });
+}
+
+export function getGlobalPromptTemplate(id: PromptTemplateId): PromptTemplateOverride | null {
+  return normalizePromptTemplateOverride(getAppStore().get('promptTemplates')?.[id]);
+}
+
+export function setGlobalPromptTemplate(id: PromptTemplateId, override: PromptTemplateOverride | null): void {
+  const store = getAppStore();
+  const next = { ...(store.get('promptTemplates') ?? {}) };
+  const normalized = normalizePromptTemplateOverride(override);
+  if (normalized) next[id] = normalized;
+  else delete next[id];
+  store.set('promptTemplates', next);
+}
+
+export function getProjectPromptTemplate(workspacePath: string, id: PromptTemplateId): PromptTemplateOverride | null {
+  return normalizePromptTemplateOverride(getWorkspaceState(workspacePath).promptTemplateOverrides?.[id]);
+}
+
+export function saveProjectPromptTemplate(
+  workspacePath: string,
+  id: PromptTemplateId,
+  override: PromptTemplateOverride | null,
+): void {
+  updateWorkspaceState(workspacePath, workspace => {
+    const next = { ...(workspace.promptTemplateOverrides ?? {}) };
+    const normalized = normalizePromptTemplateOverride(override);
+    if (normalized) next[id] = normalized;
+    else delete next[id];
+    workspace.promptTemplateOverrides = Object.keys(next).length > 0 ? next : undefined;
   });
 }
 

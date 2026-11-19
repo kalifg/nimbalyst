@@ -53,6 +53,7 @@ import { PrivilegedExtensionsPanel } from './panels/PrivilegedExtensionsPanel';
 import { ThemesPanel } from './panels/ThemesPanel';
 import { TrackerConfigPanel } from './panels/TrackerConfigPanel';
 import { GitHubAccountPanel } from './panels/GitHubAccountPanel';
+import { PrReviewPromptPanel } from './panels/PrReviewPromptPanel';
 import { ExtensionMarketplacePanel } from './panels/ExtensionMarketplacePanel';
 import { walkthroughs } from '../../walkthroughs';
 import {
@@ -1062,6 +1063,15 @@ export function SettingsView({
           : <p className="text-sm text-[var(--nim-text-muted)]">Open a local project to configure worktrees.</p>;
       case 'project-extensions':
         return <InstalledExtensionsPanel scope="project" workspacePath={workspacePath ?? undefined} />;
+      case 'pr-review-prompt':
+      case 'project-pr-review-prompt':
+        return (
+          <PrReviewPromptPanel
+            key={`${scope}:${workspacePath ?? ''}`}
+            scope={scope}
+            workspacePath={workspacePath ?? undefined}
+          />
+        );
       case 'project-github':
       case 'github':
         if (!developerMode) {
