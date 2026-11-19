@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cmd+Option+L jumps to the next session waiting on you (an open question or unread result), cycling through them.
 - Local macOS builds can install an approved staged update on the next intentional restart.
 - Local fork builds can review and approve mods, rebuild, validate, install, and restart from About, with live logs, repair-session drafts, optional idle or forced restart, and recovery.
+- Local fork builds can review and approve mods, remove mods from builds and add them back later, rebuild, validate, install, and restart from About, with live logs, repair-session drafts, optional idle or forced restart, and recovery.
 - Local macOS builds can install an approved staged update on the next intentional restart.
 - Locally patched builds list their patches in the About window, with links to the upstream issues and pull requests
 
