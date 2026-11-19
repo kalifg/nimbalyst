@@ -54,9 +54,43 @@ All fields live under the `automationStatus` key:
 | `model` | string | no | Model ID (e.g., `claude-code:sonnet`). Defaults to workspace default |
 | `runCount` | number | yes | Number of completed runs (updated automatically) |
 | `lastRun` | string | no | ISO timestamp of last run (updated automatically) |
-| `lastRunStatus` | string | no | `success` or `error` (updated automatically) |
+| `lastRunStatus` | string | no | `success`, `skipped` or `error` (updated automatically) |
 | `lastRunError` | string | no | Error message if last run failed (updated automatically) |
 | `nextRun` | string | no | ISO timestamp of next scheduled run (updated automatically) |
+
+## Optional retries and completion reports
+
+Opt in only for workflows that are safe to run again in a fresh session:
+
+```yaml
+retry:
+  maxRetries: 3
+  delaySeconds: 120
+requireCompletionReport: true
+```
+
+`maxRetries` allows 1–5 retries after the initial attempt. `delaySeconds` must be
+60–900; the delay doubles after each failure, capped at 900s. Only temporary
+capacity/rate-limit errors or explicitly retryable results retry. Authentication
+and configuration failures do not. Pending retry times and counts survive app
+restarts in `nextRun` and `retryAttempt`. Disabling the automation prevents
+retries; after exhaustion the normal schedule resumes. Concurrent runs of one
+definition coalesce. A workflow shared across definitions must still enforce
+its own lock and protect any outward writes from replay.
+
+With `requireCompletionReport`, each prompt receives a unique **Completion report
+file** path under `nimbalyst-local/automations/.runs/`. The agent creates that JSON
+file after required cleanup with an `outcome` and a short `reason`:
+
+- `completed`: required work finished; save the response or keep the report the agent wrote.
+- `skipped`: confirmed intentional no-op; record a skip without saving response text.
+- `retry`: temporary contention or unfinished work; retry if the budget permits.
+- `failed`: permanent blocker; record an error without retrying.
+
+A missing or invalid receipt is an incomplete run, even if the agent returned
+progress text. It retries when configured and produces no progress-only output
+file. Receipts are bookkeeping, not proof of correctness or authorization to
+publish. Without these opt-in fields existing automation behavior is unchanged.
 
 ## Schedule Types
 
