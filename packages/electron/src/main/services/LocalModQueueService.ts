@@ -44,6 +44,9 @@ const MEMBERSHIP_LOCKED: ModQueueState["phase"][] = [
   "restarting",
 ];
 
+/** Requests whose worker has stopped; once their queue is gone they describe nothing current. */
+const FINISHED: ModQueueState["phase"][] = ["failed", "canceled"];
+
 export interface LocalModRequest {
   id: string;
   queueId: string;
@@ -201,6 +204,12 @@ export class LocalModQueueService {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           this.state.recoveryAvailable = false;
         }
+        if (
+          this.request.queueId !== queue.id &&
+          FINISHED.includes(this.state.phase) &&
+          !this.state.recoveryAvailable
+        )
+          await this.dismissRequest();
       }
       try {
         await access(
@@ -246,6 +255,18 @@ export class LocalModQueueService {
       );
     if (this.commandBusy || this.preparingInstall || this.repairFlight)
       throw new Error("Another update action is in progress.");
+    if (input.action === "dismiss") {
+      await this.refresh();
+      if (!this.request) return this.state;
+      if (!FINISHED.includes(this.state.phase) && this.state.phase !== "stale")
+        throw new Error("Only a stopped or outdated update can be dismissed.");
+      if (this.state.recoveryAvailable)
+        throw new Error(
+          "Keep this update until you have checked its recovery app."
+        );
+      await this.dismissRequest();
+      return this.state;
+    }
     if (input.action === "remove" || input.action === "restore") {
       if (MEMBERSHIP_LOCKED.includes(this.state.phase))
         throw new Error(
@@ -383,6 +404,22 @@ export class LocalModQueueService {
     } finally {
       this.commandBusy = false;
     }
+  }
+  /** Forgets the active request; its directory and log stay on disk. */
+  private async dismissRequest(): Promise<void> {
+    this.request = undefined;
+    this.autoInstall = false;
+    this.pausedError = undefined;
+    this.state = {
+      supported: this.state.supported,
+      queue: this.state.queue,
+      legacyStaged: this.state.legacyStaged,
+      blockers: this.state.blockers,
+      phase: "review",
+      restartWhenIdle: false,
+      logAvailable: false,
+    };
+    await rm(join(this.root, "active.json"), { force: true });
   }
   private async launch(mode: "build" | "install"): Promise<void> {
     const nvm = join(this.options.home, ".nvm/nvm.sh");

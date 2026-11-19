@@ -727,6 +727,16 @@ export function LocalModQueueDialog({
                 View log
               </button>
             )}
+            {["failed", "canceled", "stale"].includes(phase) &&
+              !state?.recoveryAvailable && (
+                <button
+                  data-testid="local-mods-dismiss"
+                  disabled={sending}
+                  onClick={() => void invoke({ action: "dismiss" })}
+                >
+                  Dismiss
+                </button>
+              )}
             {locked && !["installing", "restarting"].includes(phase) ? (
               <button
                 disabled={sending}

@@ -227,6 +227,22 @@ it("removes installed mods into the uninstalled queue, approves their removal, a
     })
   );
 });
+it("dismisses a stopped update unless it still has a recovery app", async () => {
+  const api = bridge("failed");
+  api.state.requestId = "failed-request";
+  api.state.recoveryAvailable = true;
+  const view = render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);
+  await screen.findByRole("button", { name: "Show recovery app" });
+  expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  view.unmount();
+
+  api.state.recoveryAvailable = false;
+  render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  await waitFor(() =>
+    expect(api.localModsCommand).toHaveBeenCalledWith({ action: "dismiss" })
+  );
+});
 it("idle restart is explicit per request and cancel revokes a pending restart", async () => {
   const api = bridge();
   const view = render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);

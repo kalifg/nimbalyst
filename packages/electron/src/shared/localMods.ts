@@ -97,4 +97,4 @@ export type ModCommand =
       force?: boolean;
     }
   | { action: "remove" | "restore"; branch: string }
-  | { action: "cancel" | "log" | "recovery" };
+  | { action: "cancel" | "dismiss" | "log" | "recovery" };
