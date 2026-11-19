@@ -9,45 +9,12 @@ import { createPGLiteSessionStore } from '../PGLiteSessionStore';
 import { readSessionSubtree, findSessionTreeRoot, type HierarchyDatabase } from '../sessionHierarchy';
 import { migrateSessionTrees } from '../sessionTreeMigration';
 import { healArchivedWorkstreamChildren } from '../healArchivedWorkstreamChildren';
-import { assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
+import { assertSessionTreeIdle, assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
+import { openBackend, PG_SCHEMA } from './sessionHierarchyFixture';
 import { QueueDriveService } from '../ai/QueueDriveService';
 import { LEGACY_SESSION_TYPES_SQL } from '../../database/legacySessionTypes';
 
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn() } }));
-
-// Isolated in-memory PostgreSQL fixture; never opens the user's live database.
-const PG_SCHEMA = `CREATE TABLE worktrees (id TEXT PRIMARY KEY, name TEXT, branch TEXT, path TEXT, workspace_id TEXT, is_archived BOOLEAN DEFAULT FALSE);
-  CREATE TABLE ai_sessions (
-    id TEXT PRIMARY KEY, workspace_id TEXT, file_path TEXT, provider TEXT, model TEXT, title TEXT,
-    session_type TEXT DEFAULT 'session', mode TEXT, agent_role TEXT,
-    worktree_id TEXT REFERENCES worktrees(id), parent_session_id TEXT REFERENCES ai_sessions(id) ON DELETE SET NULL,
-    created_by_session_id TEXT REFERENCES ai_sessions(id) ON DELETE SET NULL,
-    document_context JSONB, provider_config JSONB, provider_session_id TEXT, draft_input TEXT,
-    metadata JSONB DEFAULT '{}', has_been_named BOOLEAN, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW(),
-    branched_from_session_id TEXT, branch_point_message_id INTEGER, branched_at TIMESTAMPTZ,
-    is_archived BOOLEAN DEFAULT FALSE, is_pinned BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'idle', last_activity TIMESTAMPTZ,
-    last_read_timestamp TIMESTAMPTZ, last_document_state JSONB
-  );
-  CREATE TABLE ai_agent_messages (id INTEGER, session_id TEXT, direction TEXT, hidden BOOLEAN);
-  CREATE TABLE queued_prompts (id TEXT PRIMARY KEY, session_id TEXT, prompt TEXT, status TEXT);`;
-
-async function openBackend(backend: 'pglite' | 'sqlite') {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-session-tree-'));
-  const raw = backend === 'pglite' ? new PGlite() : new SQLiteDatabase({ dbDir: temporary,
-    schemaDir: path.resolve(__dirname, '../../database/sqlite/schemas'), sampleRate: 0 });
-  if (raw instanceof PGlite) { await raw.waitReady; await raw.exec(PG_SCHEMA); }
-  else await raw.initialize();
-  const db: HierarchyDatabase = raw instanceof PGlite ? {
-    query: (sql, params) => raw.query(sql, params),
-    runTransaction: async statements => { await raw.transaction(async tx => {
-      for (const statement of statements) {
-        const result = await tx.query(statement.sql, statement.params);
-        if (statement.expectedRows !== undefined && result.rows.length !== statement.expectedRows) throw new Error('Transaction conflict');
-      }
-    }); },
-  } : raw;
-  return { db, close: async () => { await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); } };
-}
 
 it.each(['pglite', 'sqlite'] as const)('%s executes recursive fetch/count/archive/heal, safe migration and hierarchy guards', async backend => {
   const { db, close } = await openBackend(backend);
@@ -279,3 +246,26 @@ it.each(['pglite', 'sqlite'] as const)('%s never stores a workstream container a
     expect(await manager('plain')).toBeNull();
   } finally { await close(); }
 });
+
+it.each(['pglite', 'sqlite'] as const)('%s refuses owner actions on unknown sessions and in-flight descendants', async backend => {
+  const { db, close } = await openBackend(backend);
+  try {
+    const store = createPGLiteSessionStore(db);
+    await store.create({ id: 'parent', provider: 'claude-code', workspaceId: '/p' });
+    await store.create({ id: 'child', provider: 'claude-code', workspaceId: '/p', parentSessionId: 'parent' });
+    await expect(assertSessionTreeIdle('absent', db)).rejects.toThrow(/not found/i);
+    for (const status of ['running', 'waiting_for_input']) {
+      await db.query("UPDATE ai_sessions SET status = $1 WHERE id = 'child'", [status]);
+      await expect(assertSessionTreeIdle('parent', db)).rejects.toThrow(/in flight/i);
+    }
+    await db.query("UPDATE ai_sessions SET status = 'idle' WHERE id = 'child'");
+    await db.query("INSERT INTO queued_prompts (id,session_id,prompt,status) VALUES ('q','child','test','pending')");
+    await expect(assertSessionTreeIdle('parent', db)).rejects.toThrow(/in flight/i);
+    await db.query("UPDATE queued_prompts SET status = 'executing' WHERE id = 'q'");
+    await expect(assertSessionTreeIdle('parent', db)).rejects.toThrow(/in flight/i);
+    await db.query("DELETE FROM queued_prompts WHERE id = 'q'");
+    await expect(assertSessionTreeIdle('parent', db)).resolves.toBeUndefined();
+  } finally {
+    await close();
+  }
+}, 30_000);

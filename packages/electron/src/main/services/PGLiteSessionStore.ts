@@ -1,3 +1,4 @@
+import { ownerSessionChecks } from './ownerSessionTransaction';
 import { sessionMetadataMergeSql } from './sessionMetadataMerge';
 /**
  * PGLite implementation of SessionStore interface from runtime package
@@ -728,7 +729,10 @@ export function createPGLiteSessionStore(db: PGliteLike, ensureDbReady?: EnsureR
       const setClause = updates.join(', ');
       if (metadata.isArchived !== undefined) {
         const { rows: subtree } = await db.query<{ id: string }>(`${SESSION_DESCENDANTS_CTE} SELECT id FROM session_subtree`, [sessionId]);
+        const checks = ownerSessionChecks(metadata.isArchived ? 'archive' : 'restore', sessionId);
+        if (checks.length && !db.runTransaction) throw new Error('Owner actions require transactional storage');
         const statements = [
+          ...checks,
           { sql: `UPDATE ai_sessions SET ${setClause} WHERE id=$1`, params: values },
           { sql: `${SESSION_DESCENDANTS_CTE} UPDATE ai_sessions SET is_archived=$2 WHERE id IN (SELECT id FROM session_subtree)`, params: [sessionId, metadata.isArchived] },
         ];

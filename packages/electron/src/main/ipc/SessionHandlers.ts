@@ -2,8 +2,10 @@ import { registerSessionPromptResponseHandler } from './sessionPromptResponseHan
 import { remoteSessions } from '../services/ai/remoteSessions';
 import { database } from '../database/PGLiteDatabaseWorker';
 import { projectSessionList, readSessionLaunchCounts } from './sessionListProjection';
-import { SessionManager, ProviderFactory } from '@nimbalyst/runtime/ai/server';
-import { AISessionsRepository, TranscriptMigrationRepository } from '@nimbalyst/runtime';
+import { SessionManager } from '@nimbalyst/runtime/ai/server/SessionManager';
+import { ProviderFactory } from '@nimbalyst/runtime/ai/server/ProviderFactory';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { TranscriptMigrationRepository } from '@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository';
 import { TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript';
 import {
     ModelIdentifier,
@@ -22,12 +24,10 @@ import { trackCreateAiSession } from '../services/analytics/sessionLaunchAnalyti
 import { SessionCommitService } from '../services/SessionCommitService';
 import { getSessionsForFile } from '../services/fileSessionLookup';
 import { normalizeSessionPhaseMetadataUpdate } from '../services/session/sessionPhaseTransition';
-import { destroyProviderForArchivedSession } from '../services/ai/archiveSessionProviderLifecycle';
+import { applyDesktopSessionAction } from '../services/ownerSessionActions';
 import { resolveSessionModelSelection } from '../services/ai/sessionModelSelection';
 import { inheritedOwnership, stripOwnerControlledMetadata } from '../services/extensionSessions/sessionOwnership';
 import { readSessionSubtree } from '../services/sessionHierarchy';
-import { recordDeletedExternalSession } from '../services/externalSessions/deletedExternalSessions';
-import { externalIdentityForSession } from '../services/externalSessions/ExternalSessionPersistence';
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
@@ -283,19 +283,10 @@ export async function registerSessionHandlers() {
             if (updates.metadata) {
                 updates.metadata = stripOwnerControlledMetadata(updates.metadata);
             }
-            await AISessionsRepository.updateMetadata(sessionId, updates);
-
-            if (updates.isArchived === true) {
-                const subtree = currentSession.workspacePath
-                    ? await readSessionSubtree(database, sessionId, currentSession.workspacePath)
-                    : [{ id: sessionId }];
-                for (const row of subtree) destroyProviderForArchivedSession(
-                    row.id,
-                    (id) => ProviderFactory.destroyProvider(id),
-                    (id, cleanupError) => {
-                        console.error(`[SessionHandlers] Failed to destroy provider for archived session ${id}:`, cleanupError);
-                    }
-                );
+            if (updates.isArchived !== undefined) {
+                await applyDesktopSessionAction(updates.isArchived ? 'archive' : 'restore', sessionId, updates);
+            } else {
+                await AISessionsRepository.updateMetadata(sessionId, updates);
             }
 
             // Notify renderer windows so session list state stays in sync without waiting for full refresh.
@@ -310,7 +301,6 @@ export async function registerSessionHandlers() {
             if (updates.agentRole !== undefined) rendererUpdate.agentRole = updates.agentRole;
             if (updates.createdBySessionId !== undefined) rendererUpdate.createdBySessionId = updates.createdBySessionId;
             if ((updates as any).isPinned !== undefined) rendererUpdate.isPinned = (updates as any).isPinned;
-            if (updates.isArchived !== undefined) rendererUpdate.isArchived = updates.isArchived;
 
             if (Object.keys(rendererUpdate).length > 0) {
                 for (const window of BrowserWindow.getAllWindows()) {
@@ -707,20 +697,7 @@ export async function registerSessionHandlers() {
     // Delete session
     safeHandle('sessions:delete', async (event, sessionId: string) => {
         try {
-            // Destroy any active provider (aborts lead query and kills all teammates)
-            ProviderFactory.destroyProvider(sessionId);
-
-            const session = await AISessionsRepository.get(sessionId);
-            // GitHub #1825: record before removing the row, so the external-session
-            // follower never sees the log without a session and without the record.
-            const external = await externalIdentityForSession(database, sessionId);
-            if (external) recordDeletedExternalSession(external.providerId, external.externalId);
-            await AISessionsRepository.delete(sessionId);
-            if (session?.workspacePath) {
-                for (const window of BrowserWindow.getAllWindows()) {
-                    if (!window.isDestroyed()) window.webContents.send('sessions:refresh-list', { workspacePath: session.workspacePath });
-                }
-            }
+            await applyDesktopSessionAction('delete', sessionId);
             return { success: true };
         } catch (error) {
             console.error('[SessionHandlers] Failed to delete session:', error);
