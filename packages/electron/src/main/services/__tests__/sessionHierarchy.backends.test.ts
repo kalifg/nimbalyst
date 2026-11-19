@@ -9,7 +9,7 @@ import { createPGLiteSessionStore } from '../PGLiteSessionStore';
 import { readSessionSubtree, findSessionTreeRoot, type HierarchyDatabase } from '../sessionHierarchy';
 import { migrateSessionTrees } from '../sessionTreeMigration';
 import { healArchivedWorkstreamChildren } from '../healArchivedWorkstreamChildren';
-import { assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
+import { assertChildSpawnCapacity, assertSessionArchivable, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
 import { QueueDriveService } from '../ai/QueueDriveService';
 import { LEGACY_SESSION_TYPES_SQL } from '../../database/legacySessionTypes';
 
@@ -193,6 +193,45 @@ it.each(['pglite', 'sqlite'] as const)('%s excludes drag-acquired history from l
     await raw.query("UPDATE ai_sessions SET status = 'running' WHERE id IN ('s0','s1','s2','s3')");
     await expect(assertChildSpawnCapacity('/p', 'new', raw)).rejects.toThrow(/running at once/i);
   } finally { await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); }
+});
+
+it.each(['pglite', 'sqlite'] as const)('%s lets a session archive only idle sessions it spawned or that sit under it', async backend => {
+  const { db, close } = await openBackend(backend);
+  try {
+    const store = createPGLiteSessionStore(db);
+    const create = (id: string, extra: Record<string, unknown> = {}) => store.create({ id, provider: 'claude-code', workspaceId: '/p', ...extra });
+    const archivable = (caller: string, target: string) => assertSessionArchivable('/p', caller, target, db);
+    await create('caller');
+    await create('child', { parentSessionId: 'caller', createdBySessionId: 'caller' });
+    await create('grandchild', { parentSessionId: 'child', createdBySessionId: 'child' });
+    await create('placed', { parentSessionId: 'caller' });
+    await create('unrelated');
+    await db.query("INSERT INTO ai_sessions (id, workspace_id, provider, created_by_session_id) VALUES ('foreign', '/q', 'claude-code', 'caller')");
+
+    for (const target of ['child', 'grandchild', 'placed']) await expect(archivable('caller', target)).resolves.toBeUndefined();
+    await expect(archivable('caller', 'unrelated')).rejects.toThrow(/not one of your sessions/);
+    await expect(archivable('child', 'caller')).rejects.toThrow(/not one of your sessions|cannot archive/);
+    await expect(archivable('caller', 'caller')).rejects.toThrow(/cannot archive/);
+    await expect(archivable('caller', 'foreign')).rejects.toThrow(/not found/);
+    await expect(archivable('caller', 'missing')).rejects.toThrow(/not found/);
+
+    await create('boss');
+    await create('sub', { parentSessionId: 'boss' });
+    await db.query("UPDATE ai_sessions SET created_by_session_id = 'sub' WHERE id = 'boss'");
+    await expect(archivable('sub', 'boss')).rejects.toThrow(/cannot archive/);
+
+    await db.query("UPDATE ai_sessions SET status = 'running' WHERE id = 'child'");
+    await expect(archivable('caller', 'child')).rejects.toThrow(/wait/i);
+    await db.query("UPDATE ai_sessions SET status = 'waiting_for_input' WHERE id = 'child'");
+    await expect(archivable('caller', 'child')).rejects.toThrow(/wait/i);
+    await db.query("UPDATE ai_sessions SET status = 'idle' WHERE id = 'child'");
+    await db.query("INSERT INTO queued_prompts (id, session_id, prompt, status) VALUES ('q', 'grandchild', 'go', 'pending')");
+    await expect(archivable('caller', 'child')).rejects.toThrow(/grandchild/);
+    await db.query("UPDATE queued_prompts SET status = 'executing' WHERE id = 'q'");
+    await expect(archivable('caller', 'child')).rejects.toThrow(/wait/i);
+    await db.query("UPDATE queued_prompts SET status = 'completed' WHERE id = 'q'");
+    await expect(archivable('caller', 'child')).resolves.toBeUndefined();
+  } finally { await close(); }
 });
 
 it.each(['pglite', 'sqlite'] as const)('%s resumes migration and preserves null provenance across interrupted batches', async backend => {
