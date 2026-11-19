@@ -136,20 +136,21 @@ Even read access to files outside your project can be dangerous:
 
 The agent will ask before accessing any path outside the project, giving you a chance to review.
 
-## Additional Directories
+## Cross-Project Work, Additional Directories & Workspace Root Groups
 
-If you need the agent to access files outside the workspace, you can explicitly grant access:
+Agents are not restricted between local projects. From any project, a session can list, search, create, spawn, and prompt sessions in another project; read, create, update, and link tracker items there; link pull requests across projects; and propose commits in configured repository roots or registered sibling worktrees. Each commit proposal still targets exactly one repository and follows the auto-commit preference. Local issue numbers (such as `NIM.4`) resolve only inside their own project, and an explicit `workingDirectory` on a commit proposal must be a registered worktree of the session's repository.
 
-1. Open Settings > Agent Permissions
-2. Click "Add Directory"
-3. Choose between:
-  - **Read** - Agent can read files but not modify
-  - **Write** - Agent can read and write files
+The single policy check is `canAccessProjectSessions` in `packages/electron/src/main/services/sessionAccessPolicy.ts`. Every cross-project path calls it, so restrictions can be reintroduced there.
 
-This is useful for:
-- Shared configuration directories
-- Monorepo setups where you want to reference other packages
-- External dependency directories
+What agents can read and edit on disk without asking is still governed by the agent's own sandbox and these settings:
+
+1. **Workspace Root Groups (`Settings > Application > Agent Features`)**:
+   - Define a parent directory (e.g. `~/src/ChessCom`) that groups multiple repositories.
+   - Projects inside a Root Group share filesystem access under the root and can inherit workspace trust.
+2. **Global Default Accessible Directories (`Settings > Application > Agent Features`)**:
+   - Directories that all projects can access by default (such as `~`). Sensitive credential paths (`~/.ssh`, `~/.aws`, etc.) remain protected.
+3. **Project Additional Directories (`Settings > Project > Agent Permissions`)**:
+   - Add project-specific directories or parent roots.
 
 ## URL Patterns
 

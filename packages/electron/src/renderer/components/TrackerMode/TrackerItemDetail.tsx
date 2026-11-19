@@ -49,6 +49,8 @@ import { useTrackerItemBody, useTrackerTeam, type TrackerContentMode } from './u
 import { useTrackerItemFields } from './useTrackerItemFields';
 import { useMarkTrackerViewed } from '../../hooks/useTrackerUnread';
 import { useRecordTrackerOpened } from '../../hooks/useRecordTrackerOpened';
+import { useLinkSearch } from '../../hooks/useLinkSearch';
+import { openInProject } from '../../store/actions/openInProject';
 import { sanitizeTitleInput, useAutoSizedTitle } from './trackerTitleAutoSize';
 import { TrackerCommentsSection } from './TrackerCommentsSection';
 import { TrackerLinksSection } from './TrackerLinksSection';
@@ -296,49 +298,77 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   }, [externalOrigin?.providerId, workspacePath]);
 
   // Resolve linked sessions from registry via the shared resolver so this view
-  // and the PR view surface identical results (see resolveLinkedSessions.ts).
-  const linkedSessions = useMemo(
-    () => resolveLinkedSessions(item, sessionRegistry),
-    [item, sessionRegistry]
-  );
+  // and the PR view surface identical results (see resolveLinkedSessions.ts),
+  // plus any cross-project sessions linked from accessible projects.
+  const [crossProjectLinkedSessions, setCrossProjectLinkedSessions] = useState<SessionMeta[]>([]);
 
-  // PR reference on the workspace's detected GitHub remote → "Open PR view"
-  // jump. Reference-based (url-field match or explicit link), any item type.
+  const loadCrossProjectSessions = useCallback(async () => {
+    if (!item?.id || !workspacePath || !window.electronAPI?.invoke) {
+      setCrossProjectLinkedSessions([]);
+      return;
+    }
+    try {
+      const res = (await window.electronAPI.invoke('tracker:get-linked-sessions', {
+        workspacePath,
+        trackerId: item.id,
+        documentPath: item.system?.documentPath,
+        linkedSessionIds: item.system?.linkedSessions,
+      })) as {
+        success?: boolean;
+        linkedSessions?: SessionMeta[];
+      } | null;
+      if (res?.success) {
+        setCrossProjectLinkedSessions(res.linkedSessions ?? []);
+      }
+    } catch {
+      // Ignore in test environments without this handler
+    }
+  }, [item?.id, item?.system?.documentPath, item?.system?.linkedSessions, workspacePath]);
+
+  useEffect(() => {
+    void loadCrossProjectSessions();
+  }, [loadCrossProjectSessions]);
+
+  const linkedSessions = useMemo(() => {
+    const local = resolveLinkedSessions(item, sessionRegistry);
+    if (crossProjectLinkedSessions.length === 0) return local;
+    const byId = new Map<string, SessionMeta>();
+    for (const s of local) byId.set(s.id, s);
+    for (const s of crossProjectLinkedSessions) {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    }
+    return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [item, sessionRegistry, crossProjectLinkedSessions]);
+
+  // PR references on this tracker item (same-repo or cross-project).
   const prRemote = useAtomValue(prRemoteAtom);
+  const prReferences = useMemo(() => (item ? getRecordPrReferences(item) : []), [item]);
   const prReference = useMemo(() => {
-    if (!item || !prRemote || prRemote.workspacePath !== workspacePath) return null;
-    const wanted = prRemote.remote.toLowerCase();
-    return getRecordPrReferences(item).find((ref) => ref.remote === wanted) ?? null;
-  }, [item, prRemote, workspacePath]);
+    if (!item || prReferences.length === 0) return null;
+    if (prRemote && prRemote.workspacePath === workspacePath) {
+      const wanted = prRemote.remote.toLowerCase();
+      const sameRepo = prReferences.find((ref) => ref.remote === wanted);
+      if (sameRepo) return sameRepo;
+    }
+    return prReferences[0] ?? null;
+  }, [item, prReferences, prRemote, workspacePath]);
+  const [isLinkingPr, setIsLinkingPr] = useState(false);
+  const [prLinkInput, setPrLinkInput] = useState('');
+  const [prLinkBusy, setPrLinkBusy] = useState(false);
+  const [prLinkError, setPrLinkError] = useState<string | null>(null);
   const linkedSessionIds = useMemo(() => new Set(linkedSessions.map((session) => session.id)), [linkedSessions]);
   const canLinkExistingSession = Boolean(item && workspacePath);
   const [isLinkingExistingSession, setIsLinkingExistingSession] = useState(false);
   const [sessionSearchQuery, setSessionSearchQuery] = useState('');
   const [linkingSessionId, setLinkingSessionId] = useState<string | null>(null);
   const [linkSessionError, setLinkSessionError] = useState<string | null>(null);
-  const availableSessions = useMemo(() => {
-    if (!workspacePath) return [] as SessionMeta[];
-    return Array.from(sessionRegistry.values())
-      .filter((session) => {
-        if (session.workspaceId !== workspacePath) return false;
-        if (session.isArchived) return false;
-        return !linkedSessionIds.has(session.id);
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [linkedSessionIds, sessionRegistry, workspacePath]);
-  const filteredAvailableSessions = useMemo(() => {
-    if (!sessionSearchQuery.trim()) {
-      return availableSessions.slice(0, 8);
-    }
-    const query = sessionSearchQuery.trim().toLowerCase();
-    return availableSessions
-      .filter((session) =>
-        session.title.toLowerCase().includes(query)
-        || session.provider.toLowerCase().includes(query)
-        || session.id.toLowerCase().includes(query)
-      )
-      .slice(0, 8);
-  }, [availableSessions, sessionSearchQuery]);
+  const filteredAvailableSessions = useLinkSearch('links:search-sessions', {
+    workspacePath,
+    query: sessionSearchQuery,
+    excludeIds: linkedSessionIds,
+    limit: 8,
+    enabled: isLinkingExistingSession,
+  });
 
   // An archived tracker's items stay fully readable here -- everything below
   // renders as usual -- but every write affordance is withdrawn.
@@ -558,6 +588,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
         throw new Error(result?.error || 'Failed to link session');
       }
       await refreshSessionList();
+      await loadCrossProjectSessions();
       setIsLinkingExistingSession(false);
       setSessionSearchQuery('');
     } catch (err) {
@@ -565,7 +596,71 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
     } finally {
       setLinkingSessionId(null);
     }
-  }, [item, refreshSessionList]);
+  }, [item, refreshSessionList, loadCrossProjectSessions]);
+
+  const handleLinkPr = useCallback(async () => {
+    if (!item || !workspacePath || !prLinkInput.trim() || prLinkBusy) return;
+    setPrLinkError(null);
+    const trimmed = prLinkInput.trim();
+    const urlMatch = /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/i.exec(trimmed);
+    const repoMatch = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\/pull\/)(\d+)$/.exec(trimmed);
+    const numMatch = /^#?(\d+)$/.exec(trimmed);
+
+    let remote = '';
+    let prNumber = 0;
+    if (urlMatch) {
+      remote = urlMatch[1].toLowerCase();
+      prNumber = Number(urlMatch[2]);
+    } else if (repoMatch) {
+      remote = repoMatch[1].toLowerCase();
+      prNumber = Number(repoMatch[2]);
+    } else if (numMatch && prRemote?.remote) {
+      remote = prRemote.remote.toLowerCase();
+      prNumber = Number(numMatch[1]);
+    }
+
+    if (!remote || !Number.isInteger(prNumber) || prNumber <= 0) {
+      setPrLinkError('Enter owner/repo#123, a GitHub PR URL, or #123.');
+      return;
+    }
+
+    setPrLinkBusy(true);
+    try {
+      const res = await window.electronAPI.invoke('pr:link-tracker-item', {
+        workspacePath,
+        itemId: item.id,
+        remote,
+        number: prNumber,
+        url: `https://github.com/${remote}/pull/${prNumber}`,
+      });
+      if (!res?.success) {
+        throw new Error(res?.error || 'Failed to link pull request');
+      }
+      setPrLinkInput('');
+      setIsLinkingPr(false);
+    } catch (err) {
+      setPrLinkError(err instanceof Error ? err.message : 'Failed to link pull request');
+    } finally {
+      setPrLinkBusy(false);
+    }
+  }, [item, workspacePath, prLinkInput, prLinkBusy, prRemote]);
+
+  const handleUnlinkPr = useCallback(
+    async (remote: string, prNumber: number) => {
+      if (!item || !workspacePath) return;
+      try {
+        await window.electronAPI.invoke('pr:unlink-tracker-item', {
+          workspacePath,
+          itemId: item.id,
+          remote,
+          number: prNumber,
+        });
+      } catch (err) {
+        console.error('[TrackerItemDetail] Failed to unlink PR:', err);
+      }
+    },
+    [item, workspacePath],
+  );
 
   /**
    * Tags are the one field that stays an always-open row: they're edited far
@@ -816,11 +911,17 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
             <button
               className="flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium text-nim-muted hover:bg-nim-tertiary"
               onClick={() => navigateToPullRequest(prReference.remote, prReference.number)}
-              title={`Open #${prReference.number} in the PRs view`}
+              title={`Open ${prReference.remote}#${prReference.number} in the PRs view`}
               data-testid="tracker-open-pr-view"
             >
               <MaterialSymbol icon="merge" size={16} />
-              <span>PR #{prReference.number}</span>
+              <span>
+                {prRemote &&
+                prRemote.workspacePath === workspacePath &&
+                prRemote.remote.toLowerCase() === prReference.remote
+                  ? `PR #${prReference.number}`
+                  : `${prReference.remote}#${prReference.number}`}
+              </span>
             </button>
           )}
           {/*
@@ -1003,7 +1104,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                   type="text"
                   value={sessionSearchQuery}
                   onChange={(e) => setSessionSearchQuery(e.target.value)}
-                  placeholder={`Search ${availableSessions.length} existing session${availableSessions.length === 1 ? '' : 's'}`}
+                  placeholder="Search sessions by title, provider, or project"
                 />
                 <div className="mt-2 space-y-1">
                   {filteredAvailableSessions.length > 0 ? (
@@ -1022,6 +1123,11 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                           <span className="flex-1 truncate text-xs text-nim">
                             {session.title || 'Untitled session'}
                           </span>
+                          {session.workspaceId && session.workspaceId !== workspacePath && (
+                            <span className="shrink-0 text-[10px] font-mono px-1 rounded bg-nim text-nim-faint">
+                              {session.workspaceId.split(/[/\\]/).filter(Boolean).pop()}
+                            </span>
+                          )}
                           <span className="shrink-0 text-[10px] text-nim-faint">
                             {linkingSessionId === session.id ? 'Linking...' : getRelativeTimeString(session.updatedAt)}
                           </span>
@@ -1030,9 +1136,9 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                     ))
                   ) : (
                     <p className="m-0 text-[11px] text-nim-faint">
-                      {availableSessions.length === 0
-                        ? 'No unlinked sessions available.'
-                        : 'No sessions match that search.'}
+                      {sessionSearchQuery.trim()
+                        ? 'No sessions match that search.'
+                        : 'No unlinked sessions available.'}
                     </p>
                   )}
                 </div>
@@ -1043,27 +1149,148 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
             )}
             {linkedSessions.length > 0 ? (
               <div className="space-y-1">
-                {linkedSessions.map((session) => (
-                  <button
-                    key={session.id}
-                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left hover:bg-nim-tertiary transition-colors group"
-                    onClick={() => onSwitchToAgentMode?.(session.id)}
-                    title={`Open session: ${session.title}`}
-                  >
-                    <span className="shrink-0 flex items-center text-nim-muted">
-                      <ProviderIcon provider={session.provider || 'claude'} size={14} />
-                    </span>
-                    <span className="flex-1 text-xs text-nim truncate">
-                      {session.title || 'Untitled session'}
-                    </span>
-                    <span className="text-[10px] text-nim-faint shrink-0">
-                      {getRelativeTimeString(session.updatedAt)}
-                    </span>
-                  </button>
-                ))}
+                {linkedSessions.map((session) => {
+                  const isOtherWorkspace = Boolean(
+                    session.workspaceId && workspacePath && session.workspaceId !== workspacePath,
+                  );
+                  const otherWorkspaceLabel = isOtherWorkspace
+                    ? session.workspaceId?.split(/[/\\]/).filter(Boolean).pop()
+                    : null;
+                  return (
+                    <button
+                      key={session.id}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-left hover:bg-nim-tertiary transition-colors group"
+                      onClick={() => {
+                        if (isOtherWorkspace && session.workspaceId) {
+                          void openInProject(session.workspaceId, {
+                            kind: 'session',
+                            sessionId: session.id,
+                            title: session.title,
+                          });
+                          return;
+                        }
+                        onSwitchToAgentMode?.(session.id);
+                      }}
+                      title={`Open session: ${session.title}${otherWorkspaceLabel ? ` (${otherWorkspaceLabel})` : ''}`}
+                    >
+                      <span className="shrink-0 flex items-center text-nim-muted">
+                        <ProviderIcon provider={session.provider || 'claude'} size={14} />
+                      </span>
+                      <span className="flex-1 text-xs text-nim truncate">
+                        {session.title || 'Untitled session'}
+                      </span>
+                      {otherWorkspaceLabel && (
+                        <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-nim-tertiary text-nim-muted">
+                          {otherWorkspaceLabel}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-nim-faint shrink-0">
+                        {getRelativeTimeString(session.updatedAt)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-[11px] text-nim-faint m-0">No linked sessions</p>
+            )}
+          </div>
+        )}
+
+        {/* Linked Pull Requests (same-repo or cross-project) */}
+        {(prReferences.length > 0 || editable || isLinkingPr) && workspacePath && (
+          <div className="tracker-prs-section pt-1 border-t border-nim" data-testid="tracker-prs-section">
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-medium text-nim-muted uppercase tracking-[0.5px]">
+                Pull Requests{prReferences.length > 0 ? ` (${prReferences.length})` : ''}
+              </label>
+              {editable && (
+                <button
+                  type="button"
+                  data-testid="tracker-link-pr-btn"
+                  className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded text-nim-muted hover:text-nim hover:bg-nim-tertiary transition-colors"
+                  onClick={() => {
+                    setPrLinkError(null);
+                    setIsLinkingPr((prev) => !prev);
+                  }}
+                  title="Link a GitHub pull request (from this or another repository)"
+                >
+                  <MaterialSymbol icon="add_link" size={14} />
+                  {isLinkingPr ? 'Cancel' : 'Link PR'}
+                </button>
+              )}
+            </div>
+            {isLinkingPr && (
+              <div className="tracker-pr-linker mb-2 rounded border border-nim bg-nim-tertiary p-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    className="flex-1 rounded border border-nim bg-nim px-2 py-1 text-xs text-nim outline-none focus:border-nim-focus"
+                    type="text"
+                    value={prLinkInput}
+                    onChange={(e) => setPrLinkInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleLinkPr();
+                      }
+                    }}
+                    placeholder="owner/repo#123 or GitHub PR URL"
+                    data-testid="tracker-link-pr-input"
+                  />
+                  <button
+                    type="button"
+                    disabled={prLinkBusy || !prLinkInput.trim()}
+                    onClick={() => void handleLinkPr()}
+                    data-testid="tracker-link-pr-submit"
+                    className="px-2.5 py-1 rounded text-xs font-medium text-white bg-[var(--nim-primary)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    {prLinkBusy ? 'Linking...' : 'Link'}
+                  </button>
+                </div>
+                {prLinkError && (
+                  <p className="mt-1.5 mb-0 text-[11px] text-nim-error">{prLinkError}</p>
+                )}
+              </div>
+            )}
+            {prReferences.length > 0 ? (
+              <div className="space-y-1">
+                {prReferences.map((pr) => {
+                  const isSameRepo = Boolean(
+                    prRemote &&
+                      prRemote.workspacePath === workspacePath &&
+                      prRemote.remote.toLowerCase() === pr.remote,
+                  );
+                  const label = isSameRepo ? `PR #${pr.number}` : `${pr.remote}#${pr.number}`;
+                  return (
+                    <div
+                      key={`${pr.remote}#${pr.number}`}
+                      className="flex items-center gap-2 px-2 py-1 rounded hover:bg-nim-tertiary transition-colors group"
+                    >
+                      <button
+                        type="button"
+                        className="flex-1 flex items-center gap-1.5 text-left text-xs text-nim bg-transparent border-none p-0 cursor-pointer"
+                        onClick={() => navigateToPullRequest(pr.remote, pr.number)}
+                        title={`Open ${pr.remote}#${pr.number}`}
+                      >
+                        <MaterialSymbol icon="merge" size={14} className="text-nim-muted shrink-0" />
+                        <span className="font-mono truncate">{label}</span>
+                      </button>
+                      {editable && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUnlinkPr(pr.remote, pr.number)}
+                          className="p-0.5 rounded text-nim-faint hover:text-nim opacity-0 group-hover:opacity-100 transition-opacity"
+                          title={`Unlink ${label}`}
+                        >
+                          <MaterialSymbol icon="close" size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-nim-faint m-0">No linked pull requests</p>
             )}
           </div>
         )}

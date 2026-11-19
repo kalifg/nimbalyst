@@ -373,6 +373,11 @@ interface AppStoreSchema {
   // seeded only with the project the user picks from the launch screen
   // — additional projects must be added explicitly.
   restorePreviousProjectsOnLaunch?: boolean;
+  // Parent directories (e.g. ~/src/ChessCom) whose child repositories share
+  // agent directory access and optional workspace trust inheritance.
+  workspaceRootGroups?: WorkspaceRootGroup[];
+  // Directories accessible by default to all projects (e.g. ~ / home directory).
+  globalDefaultDirectories?: GlobalAccessibleDirectory[];
 }
 
 /**
@@ -514,6 +519,27 @@ export interface SessionHistoryLayout {
  * - 'bypass-all': Auto-approve all tool calls without any prompts (dangerous)
  */
 export type AgentPermissionMode = 'ask' | 'allow-all' | 'bypass-all' | null;
+
+/**
+ * A parent directory (such as `~/src/ChessCom`) whose child repositories get
+ * extra agent directories and, optionally, inherited workspace trust.
+ */
+export interface WorkspaceRootGroup {
+  /** Normalized absolute path to the enclosing parent directory */
+  path: string;
+  /** Projects inside this root get this root as an additional agent directory */
+  allowFilesystemAccess: boolean;
+  /** When true, projects under this root automatically inherit trust (bypass-all with classifier or allow-all) */
+  inheritTrust?: boolean;
+}
+
+/**
+ * A directory accessible by default across all projects (e.g. `~`).
+ */
+export interface GlobalAccessibleDirectory {
+  /** Normalized absolute path */
+  path: string;
+}
 
 /**
  * Agent permissions stored per workspace.
@@ -2741,6 +2767,91 @@ export function setWorkspaceTrusted(
       ...(classifier !== undefined && { allowAllUsesClassifier: classifier }),
     };
   });
+}
+
+// Workspace Root Groups and Global Default Directories
+
+function isPathInsideOrEqual(childPath: string, parentPath: string): boolean {
+  const normChild = normalizeRootPath(path.resolve(childPath));
+  const normParent = normalizeRootPath(path.resolve(parentPath));
+  if (normChild === normParent) return true;
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normChild.startsWith(prefix);
+}
+
+export function getWorkspaceRootGroups(): WorkspaceRootGroup[] {
+  const raw = getAppStore().get('workspaceRootGroups');
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: WorkspaceRootGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string' || !item.path.trim()) {
+      continue;
+    }
+    const normalized = normalizeRootPath(path.resolve(item.path.trim()));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push({
+      path: normalized,
+      allowFilesystemAccess: item.allowFilesystemAccess !== false,
+      inheritTrust: item.inheritTrust === true,
+    });
+  }
+  return result;
+}
+
+export function setWorkspaceRootGroups(groups: WorkspaceRootGroup[]): WorkspaceRootGroup[] {
+  const seen = new Set<string>();
+  const sanitized: WorkspaceRootGroup[] = [];
+  for (const item of groups ?? []) {
+    if (!item || typeof item.path !== 'string' || !item.path.trim()) continue;
+    const normalized = normalizeRootPath(path.resolve(item.path.trim()));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    sanitized.push({
+      path: normalized,
+      allowFilesystemAccess: item.allowFilesystemAccess !== false,
+      inheritTrust: item.inheritTrust === true,
+    });
+  }
+  getAppStore().set('workspaceRootGroups', sanitized);
+  return sanitized;
+}
+
+export function findEnclosingWorkspaceRootGroups(workspacePath: string): WorkspaceRootGroup[] {
+  if (!workspacePath) return [];
+  return getWorkspaceRootGroups().filter((group) => isPathInsideOrEqual(workspacePath, group.path));
+}
+
+export function getGlobalDefaultDirectories(): GlobalAccessibleDirectory[] {
+  const raw = getAppStore().get('globalDefaultDirectories');
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: GlobalAccessibleDirectory[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string' || !item.path.trim()) {
+      continue;
+    }
+    const normalized = normalizeRootPath(path.resolve(item.path.trim()));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push({ path: normalized });
+  }
+  return result;
+}
+
+export function setGlobalDefaultDirectories(dirs: GlobalAccessibleDirectory[]): GlobalAccessibleDirectory[] {
+  const seen = new Set<string>();
+  const sanitized: GlobalAccessibleDirectory[] = [];
+  for (const item of dirs ?? []) {
+    if (!item || typeof item.path !== 'string' || !item.path.trim()) continue;
+    const normalized = normalizeRootPath(path.resolve(item.path.trim()));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    sanitized.push({ path: normalized });
+  }
+  getAppStore().set('globalDefaultDirectories', sanitized);
+  return sanitized;
 }
 
 // Walkthrough Guide System State Management

@@ -99,16 +99,38 @@ async function refreshSharedSavedViews(workspacePath: string): Promise<void> {
   }
 }
 
+let pendingSelection: { workspacePath: string; itemId: string } | null = null;
+
+/**
+ * Select an item in a project the window is switching to. A project switch
+ * initializes the layout more than once (the rail subscriber, then App's
+ * effect), and each init resets and then restores the saved layout, so a
+ * selection written once would be lost. It holds until another project loads.
+ */
+export function selectTrackerItemInProject(workspacePath: string, itemId: string): void {
+  pendingSelection = { workspacePath, itemId };
+  store.set(trackerModeLayoutAtom, (current) => ({ ...current, selectedItemId: itemId }));
+}
+
+function pendingSelectionFor(workspacePath: string): string | null {
+  return pendingSelection?.workspacePath === workspacePath ? pendingSelection.itemId : null;
+}
+
 /**
  * Initialize tracker layout from workspace state.
  * Call this when workspace path is known.
  */
 export async function initTrackerPanelLayout(workspacePath: string): Promise<void> {
   currentWorkspacePath = workspacePath;
+  if (pendingSelection && pendingSelection.workspacePath !== workspacePath) pendingSelection = null;
   // Clear the previous project's state before any asynchronous reads complete.
   // Without this, switching projects briefly exposes (and allows actions on)
   // saved views owned by the workspace that was just left.
-  store.set(trackerModeLayoutAtom, DEFAULT_MODE_LAYOUT);
+  const pendingItemId = pendingSelectionFor(workspacePath);
+  store.set(
+    trackerModeLayoutAtom,
+    pendingItemId ? { ...DEFAULT_MODE_LAYOUT, selectedItemId: pendingItemId } : DEFAULT_MODE_LAYOUT,
+  );
   store.set(trackerSavedViewsAtom, []);
   store.set(sharedTrackerSavedViewsAtom, []);
   void refreshSharedSavedViews(workspacePath);
@@ -179,6 +201,7 @@ export async function initTrackerPanelLayout(workspacePath: string): Promise<voi
         expandedNavFolders: normalizeExpandedNavFolders(savedModeLayout.expandedNavFolders),
         viewModeMigrated: true,
       };
+      newLayout.selectedItemId = pendingSelectionFor(workspacePath) ?? newLayout.selectedItemId;
 
       store.set(trackerModeLayoutAtom, newLayout);
 

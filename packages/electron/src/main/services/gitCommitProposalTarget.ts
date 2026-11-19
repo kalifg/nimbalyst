@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { SessionFilesRepository } from '@nimbalyst/runtime/storage/repositories/SessionFilesRepository';
 import { getDatabase } from '../database/initialize';
 import { createWorktreeStore } from './WorktreeStore';
-import { groupFilesByRepo, resolveExtraCommitRoots } from './workspaceRepos';
+import { getCommitAllowedRoots, groupFilesByRepo, resolveExtraCommitRoots } from './workspaceRepos';
 import { sanitizeGitRepositoryEnv } from './gitRepositoryEnv';
 import { expandProposalPaths, type ProposalFileStatus } from './gitProposalPathExpansion';
 
@@ -61,6 +61,35 @@ const WORKING_DIRECTORY_HELP =
 
 function realpathOrNull(path: string): string | null {
   try { return realpathSync(path); } catch { return null; }
+}
+
+// A deleted entry still has a git path. Follow existing ancestors and reject an
+// unresolvable symlink instead of treating it as a missing path component.
+function physicalPath(path: string): string {
+  const existing = realpathOrNull(path);
+  if (existing) return existing;
+  if (lstatSync(path, { throwIfNoEntry: false }) || dirname(path) === path) {
+    throw new Error(`Cannot verify commit path: ${path}`);
+  }
+  return join(physicalPath(dirname(path)), basename(path));
+}
+
+function containsPath(root: string, path: string): boolean {
+  const rest = relative(root, path);
+  return rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
+}
+
+function assertProposalScope(repo: string, files: string[], roots: string[]): void {
+  const actualRepo = realpathSync(repo);
+  if (!roots.some(root => {
+    const actualRoot = realpathOrNull(root);
+    return actualRoot && containsPath(actualRoot, actualRepo);
+  })) throw new Error(`Repository is outside the configured commit roots: ${repo}`);
+  for (const file of files) {
+    if (!containsPath(actualRepo, physicalPath(file))) {
+      throw new Error(`Selected file resolves outside the repository: ${file}`);
+    }
+  }
 }
 
 function runGit(cwd: string, args: string[]): Promise<string> {
@@ -148,6 +177,27 @@ export async function revalidateProposalWorktree(sessionId: string, worktreePath
   await findRegisteredWorktree(await getSessionCommitCheckout(sessionId), worktreePath);
 }
 
+/** Check the current root configuration and symlink destinations before staging a stored selection. */
+export async function revalidateProposalSelection(
+  sessionId: string, workspacePath: string, repoPath: string, files: string[], explicitSibling = false,
+): Promise<void> {
+  const session = await AISessionsRepository.get(sessionId);
+  if (!session?.workspacePath) throw new Error('Session has no workspace; refusing to commit');
+  const checkout = session.worktreePath || session.workspacePath;
+  let roots: string[];
+  if (explicitSibling) {
+    const registered = await findRegisteredWorktree(checkout, workspacePath);
+    roots = [registered.path];
+  } else {
+    if (realpathSync(workspacePath) !== realpathSync(checkout)) throw new Error('Session checkout changed; propose the commit again');
+    roots = [...getCommitAllowedRoots(checkout), ...resolveExtraCommitRoots(checkout, session.workspacePath)];
+    // A session may open a subfolder and explicitly propose in its own checkout's root (#1968).
+    if (!roots.some(root => realpathOrNull(root) === realpathOrNull(repoPath))
+        && await isOwnCheckoutRoot(checkout, repoPath)) roots.push(repoPath);
+  }
+  assertProposalScope(repoPath, files.map(file => resolve(workspacePath, file)), roots);
+}
+
 /** #1529: MCP configuration lives at the parent project; commit paths do not. */
 export async function resolveGitCommitProposalTarget(
   sessionId: string | undefined,
@@ -204,11 +254,11 @@ export async function resolveGitCommitProposalTarget(
       // the session checkout as the record's workspace (execution re-checks it)
       // and commit in the root, without the sibling marker.
       if (await isOwnCheckoutRoot(workspacePath, requested)) {
-        return expandTarget({ workspacePath, repoPath: requested, files }, sessionId, [session.workspacePath, workspacePath], excludePaths);
+        return expandTarget({ workspacePath, repoPath: requested, files }, sessionId, [session.workspacePath, workspacePath], excludePaths, [requested]);
       }
       return expandTarget(
         { workspacePath: requested, repoPath: requested, files, worktree: { path: requested, branch: registered.branch } },
-        sessionId, [session.workspacePath, requested], excludePaths,
+        sessionId, [session.workspacePath, requested], excludePaths, [requested],
       );
     }
   }
@@ -217,14 +267,16 @@ export async function resolveGitCommitProposalTarget(
     const path = checkFile(file);
     return isAbsolute(path) ? resolve(path) : resolve(workspacePath, path);
   });
-  const groups = groupFilesByRepo(workspacePath, files, resolveExtraCommitRoots(workspacePath, session.workspacePath));
+  const extraRoots = resolveExtraCommitRoots(workspacePath, session.workspacePath);
+  const groups = groupFilesByRepo(workspacePath, files, extraRoots);
   const outside = groups.get(null);
   if (outside?.length) {
     throw new Error(`Selected files are outside the session's git repositories: ${outside.join(', ')}. If they are in another worktree of this repository, pass that worktree's absolute path as workingDirectory; otherwise commit from a session in that checkout.`);
   }
   const repos = [...groups.keys()].filter((repo): repo is string => repo !== null);
   if (repos.length !== 1) throw new Error(`This proposal spans ${repos.length} git repositories. Call developer_git_commit_proposal once per repository.`);
-  return expandTarget({ workspacePath, repoPath: repos[0], files }, sessionId, [session.workspacePath, workspacePath], excludePaths);
+  return expandTarget({ workspacePath, repoPath: repos[0], files }, sessionId, [session.workspacePath, workspacePath],
+    excludePaths, [...getCommitAllowedRoots(workspacePath), ...extraRoots]);
 }
 
 function parseExcludePaths(value: unknown): string[] {
@@ -278,13 +330,16 @@ async function expandTarget(
   sessionId: string,
   workspaceIds: string[],
   excludePaths: string[],
+  roots: string[],
 ): Promise<GitCommitProposalTarget> {
+  assertProposalScope(target.repoPath, target.files, roots);
   const expansion = await expandProposalPaths(target.repoPath, target.files, {
     excludePaths,
     relativeBase: target.workspacePath,
   });
   if (Object.keys(expansion.expandedFrom).length === 0 && excludePaths.length === 0) return target;
 
+  assertProposalScope(target.repoPath, expansion.files.map(file => file.path), roots);
   const details: ProposalFileDetail[] = expansion.files.map(file => ({ ...file }));
   const expanded = details.filter(file => file.fromDirectory);
   if (expanded.length > 0) {

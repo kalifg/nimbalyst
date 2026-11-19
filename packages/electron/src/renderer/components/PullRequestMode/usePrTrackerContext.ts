@@ -7,12 +7,13 @@
  * privileged (see prReferences.ts).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import { prTrackerReferencesAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import { sessionRegistryAtom, type SessionMeta } from '../../store/atoms/sessions';
 import { resolveLinkedSessions } from '../../utils/resolveLinkedSessions';
+import { compareTrackerUpdatedAtDesc } from './prTrackerSort';
 
 /** Referencing tracker items for every PR number of a remote (lowercased key). */
 export function usePrTrackerReferences(remote: string | null): Map<number, TrackerRecord[]> {
@@ -20,12 +21,14 @@ export function usePrTrackerReferences(remote: string | null): Map<number, Track
 }
 
 export interface PrTrackerContext {
-  /** Tracker items referencing this PR, most recently updated first. */
+  /** Tracker items referencing this PR, most recently updated first (local + accessible cross-project). */
   items: TrackerRecord[];
   /** The primary (most recently updated) referencing item, for badges. */
   primary: TrackerRecord | null;
-  /** Sessions linked to any referencing item or to the PR's worktree. */
+  /** Sessions linked to any referencing item, bound to the PR's worktree, or linked directly to this PR. */
   sessions: SessionMeta[];
+  /** Trigger an immediate refresh of cross-project context after linking/unlinking. */
+  refreshContext?: () => void;
 }
 
 export function usePrTrackerContext(
@@ -35,37 +38,86 @@ export function usePrTrackerContext(
 ): PrTrackerContext {
   const references = usePrTrackerReferences(remote);
   const sessionRegistry = useAtomValue(sessionRegistryAtom);
-  const items = useMemo(() => references.get(prNumber) ?? [], [references, prNumber]);
+  const localItems = useMemo(() => references.get(prNumber) ?? [], [references, prNumber]);
 
-  // The worktree linked to this PR (created via "Open in Worktree"). One-shot
-  // lookup. Tag the result with its selection so the previous PR's worktree
-  // cannot appear as a match before the next lookup effect clears it.
   const selectionKey = JSON.stringify([workspacePath, remote, prNumber]);
   const [worktree, setWorktree] = useState<{ key: string; id: string | null } | null>(null);
   const worktreeId = worktree?.key === selectionKey ? worktree.id : null;
+  const [crossContext, setCrossContext] = useState<{
+    key: string;
+    referencingItems: TrackerRecord[];
+    linkedSessions: SessionMeta[];
+  } | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const refreshContext = useCallback(() => {
+    setRefreshTick((t) => t + 1);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setWorktree(null);
-    // prNumber 0 = no PR selected; the mode still calls this hook so the hook
-    // order stays stable.
     if (!remote || !prNumber) return;
     window.electronAPI
       .invoke('worktree:list', workspacePath)
       .then((worktrees: Array<{ id: string; prNumber?: number; prRemote?: string }>) => {
-        if (cancelled || !Array.isArray(worktrees)) return;
-        const match = worktrees.find(
-          (w) => w.prNumber === prNumber && w.prRemote?.toLowerCase() === remote.toLowerCase(),
-        );
-        setWorktree({ key: selectionKey, id: match?.id ?? null });
+        if (cancelled) return;
+        if (Array.isArray(worktrees)) {
+          const match = worktrees.find(
+            (w) => w.prNumber === prNumber && w.prRemote?.toLowerCase() === remote.toLowerCase(),
+          );
+          setWorktree({ key: selectionKey, id: match?.id ?? null });
+        }
+        return window.electronAPI?.invoke('pr:get-cross-project-context', {
+          workspacePath,
+          remote,
+          prNumber,
+        });
       })
+      .then(
+        (
+          res:
+            | {
+                success?: boolean;
+                data?: {
+                  referencingItems?: TrackerRecord[];
+                  linkedSessions?: SessionMeta[];
+                };
+              }
+            | undefined,
+        ) => {
+          if (cancelled || !res?.success || !res.data) return;
+          setCrossContext({
+            key: selectionKey,
+            referencingItems: res.data.referencingItems ?? [],
+            linkedSessions: res.data.linkedSessions ?? [],
+          });
+        },
+      )
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, remote, prNumber, selectionKey]);
+  }, [workspacePath, remote, prNumber, selectionKey, refreshTick]);
+
+  const activeCross = crossContext?.key === selectionKey ? crossContext : null;
+
+  const items = useMemo(() => {
+    const byId = new Map<string, TrackerRecord>();
+    for (const item of localItems) {
+      byId.set(item.id, item);
+    }
+    for (const item of activeCross?.referencingItems ?? []) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+    return Array.from(byId.values()).sort(compareTrackerUpdatedAtDesc);
+  }, [localItems, activeCross]);
 
   const sessions = useMemo(() => {
     const byId = new Map<string, SessionMeta>();
+    const wantedRemote = remote?.toLowerCase() ?? '';
     for (const item of items) {
       for (const session of resolveLinkedSessions(item, sessionRegistry)) {
         byId.set(session.id, session);
@@ -76,10 +128,31 @@ export function usePrTrackerContext(
         if (session.worktreeId === worktreeId) byId.set(session.id, session);
       });
     }
+    if (wantedRemote && prNumber) {
+      sessionRegistry.forEach((session) => {
+        if (
+          session.linkedPullRequests?.some(
+            (pr) => pr.remote?.toLowerCase() === wantedRemote && pr.number === prNumber,
+          )
+        ) {
+          byId.set(session.id, session);
+        }
+      });
+    }
+    for (const session of activeCross?.linkedSessions ?? []) {
+      if (!byId.has(session.id)) {
+        byId.set(session.id, session);
+      }
+    }
     return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [items, sessionRegistry, worktreeId]);
+  }, [items, sessionRegistry, worktreeId, remote, prNumber, activeCross]);
 
-  return { items, primary: items[0] ?? null, sessions };
+  return {
+    items,
+    primary: items[0] ?? null,
+    sessions,
+    refreshContext,
+  };
 }
 
 /**

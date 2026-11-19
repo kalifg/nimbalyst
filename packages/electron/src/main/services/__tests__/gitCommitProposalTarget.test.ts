@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +15,7 @@ vi.mock('../../utils/store', () => ({
   getAttachedFolders: () => state.attached,
 }));
 
-import { resolveGitCommitProposalTarget, revalidateProposalWorktree } from '../gitCommitProposalTarget';
+import { resolveGitCommitProposalTarget, revalidateProposalSelection, revalidateProposalWorktree } from '../gitCommitProposalTarget';
 import { executeGitCommitAcrossRepos } from '../GitCommitService';
 
 let scratch: string;
@@ -69,6 +69,28 @@ function realRepos() {
   state.session = { workspacePath: main };
   return { env, git, main, sibling, other };
 }
+
+it('rejects a repository outside the configured roots, including symlink escapes', async () => {
+  const { main, other } = realRepos();
+  const link = join(main, 'linked');
+  symlinkSync(other, link, 'dir');
+  const targets = [join(other, 'shared.txt'), other, link, join(link, 'shared.txt')];
+  for (const path of targets) {
+    await expect(resolveGitCommitProposalTarget('session', main, [path])).rejects.toThrow(/outside/);
+  }
+  mkdirSync(join(main, 'changes'));
+  symlinkSync(join(other, 'shared.txt'), join(main, 'changes', 'file'));
+  await expect(resolveGitCommitProposalTarget('session', main, ['changes'])).rejects.toThrow(/outside/);
+});
+
+it('rechecks roots before committing a stored selection', async () => {
+  const { main, other } = realRepos();
+  state.attached = [other];
+  const path = join(other, 'shared.txt');
+  const target = await resolveGitCommitProposalTarget('session', main, [path]);
+  state.attached = [];
+  await expect(revalidateProposalSelection('session', target.workspacePath, target.repoPath, [path])).rejects.toThrow('outside');
+});
 
 it('accepts a registered sibling worktree as an explicit target and commits only there', async () => {
   const { env, git, main, sibling } = realRepos();

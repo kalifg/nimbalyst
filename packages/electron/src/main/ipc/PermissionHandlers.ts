@@ -6,10 +6,21 @@
  * share permissions with their parent project.
  */
 import * as path from 'path';
+import * as os from 'os';
 import { dialog, BrowserWindow } from 'electron';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server';
 import { getPermissionService, resolveWorkspacePathForPermissions } from '../services/PermissionService';
 import { ClaudeSettingsManager } from '../services/ClaudeSettingsManager';
+import { listReposForRoot, clearWorkspaceRepoCache } from '../services/workspaceRepos';
+import {
+  findEnclosingWorkspaceRootGroups,
+  getGlobalDefaultDirectories,
+  getWorkspaceRootGroups,
+  setGlobalDefaultDirectories,
+  setWorkspaceRootGroups,
+  type GlobalAccessibleDirectory,
+  type WorkspaceRootGroup,
+} from '../utils/store';
 import { logger } from '../utils/logger';
 import {
   getDefaultBackendModuleLifecycleDeps,
@@ -109,6 +120,12 @@ export function registerPermissionHandlers(): void {
         addedAt: Date.now() - index,
       }));
 
+      const enclosingRootGroups = findEnclosingWorkspaceRootGroups(resolvedPath).map((group) => ({
+        ...group,
+        repoCount: listReposForRoot(group.path).length,
+      }));
+      const globalDefaultDirectories = getGlobalDefaultDirectories();
+
       // Extract URL patterns from allowed patterns (those that start with WebFetch)
       const allowedUrlPatterns = claudePermissions.allow
         .filter(p => p.startsWith('WebFetch'))
@@ -140,6 +157,8 @@ export function registerPermissionHandlers(): void {
         additionalDirectories,
         allowedUrlPatterns,
         allowAllUsesClassifier: permissionService.getAllowAllUsesClassifier(resolvedPath),
+        enclosingRootGroups,
+        globalDefaultDirectories,
       };
     } catch (error) {
       logger.main.error('[PermissionHandlers] Failed to get workspace permissions:', error);
@@ -564,6 +583,44 @@ export function registerPermissionHandlers(): void {
 
   // Permission evaluation is now handled by Claude SDK - these handlers are no longer needed
   // The SDK evaluates permissions via canUseTool callback in ClaudeCodeProvider
+
+  // Global agent directory settings (Workspace Root Groups, Global Default Directories)
+  safeHandle('permissions:getIsolationSettings', async () => {
+    const workspaceRootGroups = getWorkspaceRootGroups().map((group) => ({
+      ...group,
+      repoCount: listReposForRoot(group.path).length,
+    }));
+    return {
+      workspaceRootGroups,
+      globalDefaultDirectories: getGlobalDefaultDirectories(),
+      homeDir: os.homedir(),
+    };
+  });
+
+  safeHandle('permissions:setWorkspaceRootGroups', async (_event, groups: WorkspaceRootGroup[]) => {
+    clearWorkspaceRepoCache();
+    const saved = setWorkspaceRootGroups(groups);
+    const enriched = saved.map((group) => ({
+      ...group,
+      repoCount: listReposForRoot(group.path).length,
+    }));
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('permissions:isolation-settings-changed');
+      }
+    }
+    return { success: true, workspaceRootGroups: enriched };
+  });
+
+  safeHandle('permissions:setGlobalDefaultDirectories', async (_event, dirs: GlobalAccessibleDirectory[]) => {
+    const saved = setGlobalDefaultDirectories(dirs);
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('permissions:isolation-settings-changed');
+      }
+    }
+    return { success: true, globalDefaultDirectories: saved };
+  });
 
   logger.main.info('[PermissionHandlers] Permission handlers registered');
 }

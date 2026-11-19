@@ -536,6 +536,7 @@ export async function registerSessionHandlers() {
                     phase: metadata.phase || undefined,
                     tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
                     linkedTrackerItemIds: Array.isArray(metadata.linkedTrackerItemIds) ? metadata.linkedTrackerItemIds : undefined,
+                    linkedPullRequests: Array.isArray(metadata.linkedPullRequests) ? metadata.linkedPullRequests : undefined,
                 };
             });
 
@@ -1090,6 +1091,126 @@ export async function registerSessionHandlers() {
             return { success: false, error: String(error) };
         }
     });
+
+    // Resolve a tracker item by ID across workspaces (used by Agent Mode TrackerPanel
+    // when a session is linked to a task in another accessible project).
+    safeHandle('tracker:get-item-by-id', async (_event, payload: { itemId: string; workspacePath?: string }) => {
+        try {
+            if (!payload?.itemId) {
+                return { success: false, item: null };
+            }
+            const { getDatabase } = await import('../database/initialize');
+            const db = getDatabase();
+            if (!db) {
+                return { success: false, item: null };
+            }
+            const { rowToTrackerItem } = await import('../mcp/tools/trackerToolHandlers');
+            const { trackerItemToRecord } = await import('@nimbalyst/runtime/core/TrackerRecord');
+            const { canAccessProjectSessions } = await import('../services/sessionAccessPolicy');
+            const result = await db.query<any>(
+                `SELECT * FROM tracker_items WHERE (id = $1 OR issue_key = $1) AND deleted_at IS NULL ORDER BY updated DESC`,
+                [payload.itemId],
+            );
+            const row = (result.rows ?? []).find((r: any) =>
+                !payload.workspacePath || !r?.workspace || canAccessProjectSessions(payload.workspacePath, r.workspace),
+            );
+            if (!row) {
+                return { success: false, item: null };
+            }
+            const item = rowToTrackerItem(row);
+            const record = trackerItemToRecord(item);
+            return {
+                success: true,
+                item: record,
+                workspacePath: row.workspace ?? null,
+            };
+        } catch (error) {
+            console.error('[SessionHandlers] Failed to get tracker item by id:', error);
+            return { success: false, item: null };
+        }
+    });
+
+    // Fetch the sessions linked to a tracker item, in any project.
+    safeHandle(
+        'tracker:get-linked-sessions',
+        async (
+            _event,
+            payload: {
+                workspacePath: string;
+                trackerId: string;
+                documentPath?: string;
+                linkedSessionIds?: string[];
+            },
+        ) => {
+            try {
+                if (!payload?.workspacePath || !payload?.trackerId) {
+                    return { success: false, linkedSessions: [] };
+                }
+                const { getDatabase } = await import('../database/initialize');
+                const db = getDatabase();
+                if (!db) {
+                    return { success: false, linkedSessions: [] };
+                }
+
+                const { rows } = await db.query<any>(
+                    `SELECT id, title, provider, model, session_type, workspace_id, worktree_id,
+                            parent_session_id, created_at, updated_at, is_archived, is_pinned, metadata
+                     FROM ai_sessions
+                     WHERE session_type IS NULL OR session_type != 'workstream'
+                     ORDER BY updated_at DESC
+                     LIMIT 500`,
+                );
+
+                const fileRef = payload.documentPath ? `file:${payload.documentPath}` : null;
+                const explicitLinkedSet = new Set(payload.linkedSessionIds ?? []);
+                const linkedSessions: any[] = [];
+
+                for (const row of rows ?? []) {
+                    const metadata = parseJsonObjectColumn(row.metadata);
+                    const linkedIds: string[] = Array.isArray(metadata.linkedTrackerItemIds)
+                        ? metadata.linkedTrackerItemIds
+                        : [];
+                    const isLinked =
+                        explicitLinkedSet.has(row.id) ||
+                        linkedIds.includes(payload.trackerId) ||
+                        (fileRef ? linkedIds.includes(fileRef) : false);
+                    if (!isLinked) continue;
+
+                    linkedSessions.push({
+                        id: row.id,
+                        title: row.title || 'Untitled Session',
+                        provider: row.provider || 'claude-code',
+                        model: row.model || undefined,
+                        sessionType: row.session_type || 'session',
+                        createdAt:
+                            row.created_at instanceof Date
+                                ? row.created_at.getTime()
+                                : new Date(row.created_at).getTime(),
+                        updatedAt:
+                            row.updated_at instanceof Date
+                                ? row.updated_at.getTime()
+                                : new Date(row.updated_at).getTime(),
+                        workspaceId: row.workspace_id,
+                        worktreeId: row.worktree_id || null,
+                        parentSessionId: row.parent_session_id || null,
+                        isArchived: Boolean(row.is_archived),
+                        isPinned: Boolean(row.is_pinned),
+                        phase: metadata.phase || undefined,
+                        tags: Array.isArray(metadata.tags) ? metadata.tags : undefined,
+                        linkedTrackerItemIds: linkedIds.length > 0 ? linkedIds : undefined,
+                        linkedPullRequests: Array.isArray(metadata.linkedPullRequests)
+                            ? metadata.linkedPullRequests
+                            : undefined,
+                    });
+                }
+
+                return { success: true, linkedSessions };
+            } catch (error) {
+                console.error('[SessionHandlers] Failed to get linked sessions:', error);
+                return { success: false, linkedSessions: [] };
+            }
+        },
+    );
 
     // ============================================================
     // Canonical transcript queries

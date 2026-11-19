@@ -284,10 +284,11 @@ describe('trackerRelationshipIndexStore (SQLite, migration 0014)', () => {
       expect([link.sourceFieldId, link.predicateId, link.relationshipTypeKey]).toEqual(['related', null, 'blocks']);
     });
 
-    it('getTrackerItemLinks is scoped to the caller workspace', async () => {
+    it('getTrackerItemLinks returns the same links from another local project', async () => {
       await db.query(`UPDATE tracker_items SET content = $1 WHERE id = 'page-1'`, [JSON.stringify(BODY)]);
-      expect(await getTrackerItemLinks('/ws/other', 'page-2', () => [], db)).toEqual([]);
-      expect((await getTrackerItemLinks(WS, 'page-2', () => [], db)).length).toBe(2);
+      const fromOwner = await getTrackerItemLinks(WS, 'page-2', () => [], db);
+      expect(fromOwner.length).toBe(2);
+      expect(await getTrackerItemLinks('/ws/other', 'page-2', () => [], db)).toEqual(fromOwner);
     });
 
     it('tombstoned items are neither link targets, link sources, nor listed', async () => {
