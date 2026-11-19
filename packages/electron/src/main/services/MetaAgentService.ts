@@ -45,6 +45,7 @@ import { extractMessageText, extractUserPrompts, isTurnFinalReply } from './meta
 import type { NotificationOptions, NotificationResult } from './NotificationService';
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
 import { composeNotificationTitle } from '../../shared/notificationTitle';
+import { SETTINGS_REGISTRY } from '../../shared/settings/keys';
 
 type SessionStatusValue = 'idle' | 'running' | 'waiting_for_input' | 'error' | 'interrupted';
 type PromptType = 'permission_request' | 'ask_user_question_request' | 'exit_plan_mode_request';
@@ -222,6 +223,8 @@ export class MetaAgentService {
   private ipcHandlersRegistered = false;
   private showNotificationWithResult: ShowNotificationWithResult | null = null;
   private requestMobilePush: RequestMobilePush | null = null;
+  private readMaxParallelChildSessions: () => number = () =>
+    SETTINGS_REGISTRY['agent.maxParallelChildSessions'].defaultValue as number;
 
   private constructor() {}
 
@@ -263,7 +266,8 @@ export class MetaAgentService {
   public async start(
     aiService: AIService,
     showNotificationWithResult: ShowNotificationWithResult,
-    requestMobilePush?: RequestMobilePush
+    requestMobilePush?: RequestMobilePush,
+    readMaxParallelChildSessions?: () => number
   ): Promise<void> {
     if (this.started) {
       return;
@@ -278,6 +282,7 @@ export class MetaAgentService {
       this.aiService = aiService;
       this.showNotificationWithResult = showNotificationWithResult;
       this.requestMobilePush = requestMobilePush ?? null;
+      if (readMaxParallelChildSessions) this.readMaxParallelChildSessions = readMaxParallelChildSessions;
       this.sessionManager = new SessionManager();
       await this.sessionManager.initialize();
       // Extension backend modules drive their owned sessions through the same
@@ -596,7 +601,12 @@ export class MetaAgentService {
     const title = (args.title || this.deriveTitleFromPrompt(args.prompt) || 'Meta Task').trim();
 
     const sessionId = randomUUID();
-    const releaseCapacity = await reserveChildSpawnCapacity(workspaceKey, metaSessionId, sessionId);
+    const releaseCapacity = await reserveChildSpawnCapacity(
+      workspaceKey,
+      metaSessionId,
+      sessionId,
+      this.readMaxParallelChildSessions()
+    );
     try {
       let worktreeId: string | null = null;
       let worktreePath: string | null = null;
