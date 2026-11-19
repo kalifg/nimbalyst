@@ -1245,6 +1245,13 @@ export interface ExtensionAIService {
      * projects; otherwise, or when omitted, the window's active project is used.
      */
     workspacePath?: string;
+    /**
+     * Resolve only once the session has settled: no background tasks, queued
+     * prompts, or scheduled wakeups left. `response` is then the session's final
+     * turn rather than the first turn's text. Rejects if the session is still
+     * running after six hours.
+     */
+    waitUntilSettled?: boolean;
   }): Promise<{
     sessionId: string;
     response: string;

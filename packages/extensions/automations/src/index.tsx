@@ -47,6 +47,7 @@ export async function activate(context: {
         provider?: 'claude-code' | 'claude' | 'openai' | 'openai-codex';
         model?: string;
         workspacePath?: string;
+        waitUntilSettled?: boolean;
       }) => Promise<{ sessionId: string; response: string }>;
     };
   };
@@ -81,6 +82,7 @@ export async function activate(context: {
           provider: status.provider || 'claude-code',
           model: status.model,
           workspacePath: owningProjectPath(filePath),
+          waitUntilSettled: true,
         });
         response = result.response;
         sessionId = result.sessionId;
