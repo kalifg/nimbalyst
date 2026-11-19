@@ -16,10 +16,7 @@ import {
   localModWorkInFlight,
   withLocalModWork,
 } from "../services/localModHandoff";
-import {
-  localModRepairSessions,
-  takePendingModRepair,
-} from "../services/localModRepairSessions";
+import { localModRepairSessions } from "../services/localModRepairSessions";
 import { safeHandle } from "../utils/ipcRegistry";
 import { windowStates, getWindowIdForWindow } from "../window/windowState";
 import { run, lockStatus } from "../../../../../scripts/local-mods/core.mjs";
@@ -158,13 +155,6 @@ export async function registerLocalModQueueHandlers(): Promise<void> {
       service!.launchRepair(input)
     )
   );
-  safeHandle("local-mods:repair-pending", (event) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    const id = window && getWindowIdForWindow(window);
-    const workspace =
-      id != null ? windowStates.get(id)?.workspacePath : undefined;
-    return workspace ? takePendingModRepair(workspace) : null;
-  });
   safeHandle("local-mods:command", async (_event, command: ModCommand) => {
     if (command?.action === "recovery") {
       const path = service!.recoveryPath();
