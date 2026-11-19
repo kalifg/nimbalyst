@@ -134,6 +134,30 @@ describe('PanelHostImpl agent seams', () => {
   });
 });
 
+describe('PanelHostImpl FileViewer', () => {
+  it('binds the workspace, its folders, and the file opener, and is absent when not injected', () => {
+    const Transcript = () => null;
+    expect(makeHost('/repo', { sessionTranscript: Transcript }).components!.FileViewer).toBeUndefined();
+
+    const opened: string[] = [];
+    const Viewer = () => null;
+    const host = makeHost('/repo', {
+      sessionTranscript: Transcript,
+      fileViewer: Viewer,
+      onOpenFile: (path: string) => opened.push(path),
+    });
+    const Embed = host.components!.FileViewer as (props: object) => { type: unknown; props: Record<string, unknown> };
+    const element = Embed({ path: 'reviews/a/review.md', workspacePath: '/elsewhere' });
+
+    expect(element.type).toBe(Viewer);
+    expect(element.props.path).toBe('reviews/a/review.md');
+    expect(element.props.workspacePath).toBe('/repo');
+    expect((element.props.getWorkspaceFolders as () => string[])()).toEqual(['/repo']);
+    (element.props.onOpenFile as (path: string) => void)('/repo/a.md');
+    expect(opened).toEqual(['/repo/a.md']);
+  });
+});
+
 describe('PanelHostImpl.setGutterBadge', () => {
   // A fullscreen panel unmounts when the user leaves it; the badge is what
   // brings them back, so it outlives the host. It must not outlive the extension.

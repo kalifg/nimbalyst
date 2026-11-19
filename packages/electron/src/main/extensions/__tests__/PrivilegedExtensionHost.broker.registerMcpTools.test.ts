@@ -56,6 +56,7 @@ vi.mock('../permissionGrantStore', async (orig) => {
 
 vi.mock('../../services/extensionSessions/extensionSessionsService', () => ({
   dispatchExtensionSessionsOp: vi.fn(async () => ({ sessionId: 's-1' })),
+  sendPromptToWorkspaceSession: vi.fn(async () => ({ queuedPromptId: 'q-9' })),
   setOwnedSessionEventSink: vi.fn(),
 }));
 
@@ -72,6 +73,7 @@ import {
 } from '../backendPanelBadges';
 import {
   dispatchExtensionSessionsOp,
+  sendPromptToWorkspaceSession,
   setOwnedSessionEventSink,
 } from '../../services/extensionSessions/extensionSessionsService';
 import { isPermissionGranted } from '../permissionGrantStore';
@@ -220,6 +222,32 @@ describe('PrivilegedExtensionHost broker sessions', () => {
       forged.args
     );
     expect(sent[1]).toMatchObject({ kind: 'broker-response', result: { result: { sessionId: 's-1' } } });
+  });
+
+  it('gates sessionPrompt on ai-session-prompt alone, without widening any sessions op', async () => {
+    const host = new PrivilegedExtensionHost();
+    const sent: Array<Record<string, unknown>> = [];
+    const managed = makeManaged((m) => sent.push(m as Record<string, unknown>));
+    const only = (granted: string) => grantMock.mockImplementation((_e: string, _m: string, id: string) => id === granted);
+    const prompt = { sessionId: 'review', prompt: 'post it', extensionId: 'com.other', workspacePath: '/elsewhere' };
+
+    only('ai-sessions');
+    await drive(host, managed, prompt, 'sessionPrompt');
+    expect(sendPromptToWorkspaceSession).not.toHaveBeenCalled();
+    expect(sent[0].kind).toBe('broker-error');
+
+    only('ai-session-prompt');
+    await drive(host, managed, { op: 'getStatus', args: { sessionId: 'review' } }, 'sessions');
+    expect(dispatchExtensionSessionsOp).not.toHaveBeenCalled();
+    expect(sent[1].kind).toBe('broker-error');
+
+    await drive(host, managed, prompt, 'sessionPrompt');
+    expect(sendPromptToWorkspaceSession).toHaveBeenCalledWith(
+      { extensionId: 'com.nimbalyst.memory', workspacePath: '/ws' },
+      'review',
+      'post it'
+    );
+    expect(sent[2]).toMatchObject({ kind: 'broker-response', result: { queuedPromptId: 'q-9' } });
   });
 
   it('delivers owned-session settles only to running modules of the owning extension holding ai-sessions', () => {

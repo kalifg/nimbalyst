@@ -51,7 +51,8 @@ export type ExtensionPermissionId =
   | 'secrets-read'
   | 'mcp-server-register'
   | 'ai-sessions'
-  | 'terminals';
+  | 'terminals'
+  | 'ai-session-prompt';
 
 /**
  * Backend module runtime. The privileged host loads the module in one of two

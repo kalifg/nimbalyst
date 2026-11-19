@@ -184,6 +184,7 @@ export type BrokerMethodName =
   | 'toolExecutor'
   | 'devToolExecutor'
   | 'sessions'
+  | 'sessionPrompt'
   | 'panels'
   | 'terminals';
 
@@ -244,6 +245,11 @@ export interface BrokerPayloads {
     // NOTE: no extensionId or workspacePath. The host scopes every op to the
     // calling module's own extension and bound workspace.
   };
+  sessionPrompt: {
+    sessionId: string;
+    prompt: string;
+    // NOTE: no extensionId or workspacePath, same as `sessions`.
+  };
   panels: {
     /** Bare manifest panel id; the host rejects ids the calling extension does not declare. */
     panelId: string;
@@ -271,6 +277,7 @@ export interface BrokerResults {
   /** Formatted text result the read-only dev tool produced. */
   devToolExecutor: { result: string };
   sessions: { result: unknown };
+  sessionPrompt: { queuedPromptId: string };
   panels: Record<string, never>;
   terminals: { result: unknown };
 }

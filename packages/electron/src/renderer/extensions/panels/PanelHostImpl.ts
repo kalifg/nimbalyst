@@ -8,7 +8,7 @@
 import type { ComponentType } from 'react';
 import { createElement } from 'react';
 import type { PanelHost, PanelAIContext, ExtensionStorage, ExtensionFileStorage, ExtensionDataAccess, ExecOptions, ExecResult } from '@nimbalyst/runtime';
-import type { PanelHostComponents, PanelPanes, PanelPaneSide, PanelSessionTranscriptProps } from '@nimbalyst/extension-sdk';
+import type { PanelFileViewerProps, PanelHostComponents, PanelPanes, PanelPaneSide, PanelSessionTranscriptProps } from '@nimbalyst/extension-sdk';
 import { store } from '@nimbalyst/runtime/store';
 import { ExtensionFileStorageImpl } from './ExtensionFileStorageImpl';
 import { setPanelGutterBadge, type PanelGutterBadgeTone } from './panelGutterBadges';
@@ -40,6 +40,9 @@ export interface PanelHostOptions {
    * module stays free of the transcript's import graph.
    */
   sessionTranscript?: ComponentType<SessionTranscriptBindings & PanelSessionTranscriptProps>;
+
+  /** Host file viewer, passed alongside the transcript under the same permission. */
+  fileViewer?: ComponentType<FileViewerBindings & PanelFileViewerProps>;
 }
 
 interface SessionTranscriptBindings {
@@ -47,15 +50,23 @@ interface SessionTranscriptBindings {
   onOpenFile: (path: string) => void;
 }
 
-/** Bind the host's workspace and file-open path so the panel passes only a session id. */
+interface FileViewerBindings extends SessionTranscriptBindings {
+  getWorkspaceFolders: () => string[];
+}
+
+/** Bind the host's workspace and file-open path so the panel passes only a session id or a file path. */
 function createPanelHostComponents(
   Transcript: ComponentType<SessionTranscriptBindings & PanelSessionTranscriptProps>,
-  bindings: SessionTranscriptBindings,
+  Viewer: ComponentType<FileViewerBindings & PanelFileViewerProps> | undefined,
+  bindings: FileViewerBindings,
 ): PanelHostComponents {
   const SessionTranscript = (props: PanelSessionTranscriptProps) =>
     createElement(Transcript, { ...props, ...bindings });
   SessionTranscript.displayName = 'PanelHost.SessionTranscript';
-  return { SessionTranscript };
+  if (!Viewer) return { SessionTranscript };
+  const FileViewer = (props: PanelFileViewerProps) => createElement(Viewer, { ...props, ...bindings });
+  FileViewer.displayName = 'PanelHost.FileViewer';
+  return { SessionTranscript, FileViewer };
 }
 
 // ============================================================================
@@ -169,9 +180,10 @@ class PanelHostImpl implements PanelHost {
     }
 
     if (options.sessionTranscript) {
-      this.components = createPanelHostComponents(options.sessionTranscript, {
+      this.components = createPanelHostComponents(options.sessionTranscript, options.fileViewer, {
         workspacePath: options.workspacePath,
         onOpenFile: (path) => this.onOpenFile(path),
+        getWorkspaceFolders: () => this.getWorkspaceFolders(),
       });
     }
   }

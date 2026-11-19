@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Question panels render clickable links and tracker or session chips in the question and option descriptions
 - Agents can archive the idle sessions they spawned, or restore a session, through `update_session_board`
 - Mermaid code blocks in agent replies render as diagrams in the session transcript.
+- Extensions can ask for permission to queue prompts on any existing session in their project, not only sessions they created
+- Extension panels can show a markdown file in the editor beside their own content instead of switching to the files view
 
 ### Changed
 <!-- Changes to existing functionality go here -->

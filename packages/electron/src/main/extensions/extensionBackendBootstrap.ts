@@ -466,6 +466,11 @@ function buildSessionsService(
     getUsage: (options) => call('getUsage', options),
     updateOwnerMetadata: (sessionId, patch) => call('updateOwnerMetadata', { sessionId, patch }),
     notifyUser: (options) => call('notifyUser', options),
+    sendPromptToWorkspaceSession: async (sessionId, prompt) => {
+      assert('ai-session-prompt');
+      const res = await makeBrokerCall(send, 'sessionPrompt', { sessionId, prompt });
+      return { queuedPromptId: res.queuedPromptId };
+    },
     onSettled: (handler) => {
       assert('ai-sessions');
       return _subscribeBrokerEvent(SESSIONS_SETTLED, (payload) =>

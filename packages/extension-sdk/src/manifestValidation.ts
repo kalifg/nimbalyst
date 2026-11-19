@@ -41,6 +41,7 @@ const KNOWN_PERMISSION_IDS: readonly ExtensionPermissionId[] = [
   'mcp-server-register',
   'ai-sessions',
   'terminals',
+  'ai-session-prompt',
 ];
 
 /**
