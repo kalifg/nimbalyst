@@ -23,6 +23,7 @@ import * as path from 'node:path';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 
 const mocks = vi.hoisted(() => ({
+  realContext: false,
   createSession: vi.fn(),
   loadSession: vi.fn(),
   createChatSession: vi.fn(),
@@ -71,11 +72,15 @@ vi.mock('../../../services/RendererPullRequestService', () => ({
   }),
 }));
 
-vi.mock('../usePrTrackerContext', () => ({
-  usePrTrackerReferences: () => new Map([[1408, [{ id: 'tracker-1' }]]]),
-  usePrTrackerContext: (_workspacePath: string, _remote: string | null, prNumber: number) =>
-    mocks.trackerContextByPr.get(prNumber) ?? mocks.emptyTrackerContext,
-}));
+vi.mock('../usePrTrackerContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../usePrTrackerContext')>();
+  return {
+    usePrTrackerReferences: () => mocks.realContext ? new Map() : new Map([[1408, [{ id: 'tracker-1' }]]]),
+    usePrTrackerContext: (_workspacePath: string, _remote: string | null, prNumber: number) =>
+      mocks.realContext ? actual.usePrTrackerContext(_workspacePath, _remote, prNumber) :
+        mocks.trackerContextByPr.get(prNumber) ?? mocks.emptyTrackerContext,
+  };
+});
 
 vi.mock('../../ChatSidebar', async () => {
   const ReactModule = await import('react');
@@ -176,6 +181,7 @@ describe('PullRequestMode review session action', () => {
   const invoke = vi.fn();
 
   beforeEach(async () => {
+    mocks.realContext = false;
     mocks.trackerContextByPr.clear();
     mocks.createSession.mockReset().mockResolvedValue('session-review');
     mocks.loadSession.mockReset();
@@ -249,8 +255,10 @@ describe('PullRequestMode review session action', () => {
 
     await waitFor(() => {
       expect(mocks.createSession).toHaveBeenCalledOnce();
-      const [{ initialDraft, launchSource }] = mocks.createSession.mock.calls[0];
+      const [{ initialDraft, launchSource, metadata, selectSession }] = mocks.createSession.mock.calls[0];
       expect(launchSource).toBe('pull_request_panel');
+      expect(selectSession).toBe(false);
+      expect(metadata).toMatchObject({ linkedPullRequests: [{ remote: 'nimbalyst/nimbalyst', number: 1408 }] });
       // #1556: the dispatched draft must be a prompt the agent can act on in a
       // shipped build, not a slash command that only exists in this repo.
       expect(initialDraft).toContain('https://github.com/nimbalyst/nimbalyst/pull/1408');
@@ -327,6 +335,7 @@ describe('PullRequestMode review session action', () => {
 
       await waitFor(() => expect(mocks.createSession).toHaveBeenCalledOnce());
       const [{ initialDraft, metadata }] = mocks.createSession.mock.calls[0];
+      expect(metadata).toMatchObject({ linkedPullRequests: [{ remote: 'nimbalyst/nimbalyst', number: 1408 }] });
       const builtin = buildDefaultReviewDraft(buildPrReviewPromptValues('nimbalyst/nimbalyst', pr));
       expect(initialDraft).toBe(
         'Team review of https://github.com/nimbalyst/nimbalyst/pull/1408 (feature/pr-chat -> main at abc123) by octocat: Add PR chat context' +
@@ -347,6 +356,43 @@ describe('PullRequestMode review session action', () => {
       store.set(sessionStoreAtom('session-review'), null);
       fs.rmSync(workspacePath, { recursive: true, force: true });
     }
+  });
+
+  it('keeps a review session linked when leaving and returning to a PR without tracker items', async () => {
+    const { createNewSessionActionAtom } = await vi.importActual<typeof import('../../../store/actions/sessionHistoryActions')>('../../../store/actions/sessionHistoryActions');
+    const { activeWorkspacePathAtom } = await import('../../../store/atoms/openProjects');
+    const { sessionRegistryAtom } = await import('../../../store/atoms/sessions');
+    mocks.realContext = true;
+    store.set(activeWorkspacePathAtom, '/workspace');
+    store.set(sessionRegistryAtom, new Map());
+    store.set(prListAtom, [pr, otherPr]);
+    invoke.mockImplementation(async (channel: string, payload: any) => {
+      if (channel === 'sessions:create') return { success: true, id: payload.session.id };
+      if (channel === 'worktree:list') return [];
+      if (channel === 'prompt-templates:resolve') {
+        return { success: true, data: await resolvePromptTemplate('pr-review', '/workspace', buildPrReviewPromptValues('nimbalyst/nimbalyst', pr)) };
+      }
+      if (channel === 'workspace:get-state') return { prModeLayout: { selectedItemId: pr.id, chatCollapsed: true } };
+      return { success: true };
+    });
+    mocks.createSession.mockImplementation(options => store.set(createNewSessionActionAtom, options));
+    render(<JotaiProvider store={store}>
+      <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+    </JotaiProvider>);
+    await act(async () => {});
+    fireEvent.click(screen.getByTestId('start-review'));
+    await waitFor(() => expect(mocks.loadSession).toHaveBeenCalled());
+    const id = mocks.loadSession.mock.calls.at(-1)![0];
+    expect(store.get(sessionRegistryAtom).get(id)?.linkedPullRequests).toEqual([
+      { remote: 'nimbalyst/nimbalyst', number: 1408 },
+    ]);
+    expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      session: expect.objectContaining({ metadata: expect.objectContaining({ linkedPullRequests: [{ remote: 'nimbalyst/nimbalyst', number: 1408 }] }) }),
+    }));
+    await act(async () => { store.set(setPrModeLayoutAtom, { selectedItemId: otherPr.id }); });
+    mocks.loadSession.mockClear();
+    await act(async () => { store.set(setPrModeLayoutAtom, { selectedItemId: pr.id }); });
+    await waitFor(() => expect(mocks.loadSession).toHaveBeenCalledWith(id));
   });
 
   it('opens an already-linked session in the chat pane without leaving PR mode', async () => {
@@ -380,6 +426,7 @@ describe('PullRequestMode session follows PR selection', () => {
   const invoke = vi.fn();
 
   beforeEach(async () => {
+    mocks.realContext = false;
     mocks.trackerContextByPr.clear();
     mocks.loadSession.mockReset();
     mocks.createSession.mockReset().mockResolvedValue('session-review');
