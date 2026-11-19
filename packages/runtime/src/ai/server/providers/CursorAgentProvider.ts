@@ -42,6 +42,17 @@ const DESCRIPTOR: HeadlessCliAgentDescriptor = {
     + 'workspace settings.',
 };
 
+export interface CursorKeyCheck {
+  valid: boolean;
+  message: string;
+}
+
+export function interpretCursorKeyCheck(output: string): CursorKeyCheck {
+  if (/API key is invalid/i.test(output)) return { valid: false, message: 'Cursor rejected this API key.' };
+  if (/Available models/i.test(output)) return { valid: true, message: 'Cursor accepted this API key.' };
+  return { valid: false, message: 'Cursor gave an unexpected answer; check that cursor-agent is installed.' };
+}
+
 export class CursorAgentProvider extends HeadlessCliAgentProvider {
   static readonly DEFAULT_MODEL = DEFAULT_MODELS['cursor-agent'];
 
@@ -84,6 +95,11 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
     return CursorAgentProvider.DEFAULT_MODEL;
   }
 
+  protected withAccountCredentials(env: Record<string, string>): Record<string, string> {
+    const apiKey = this.config?.accountApiKey;
+    return apiKey ? { ...env, CURSOR_API_KEY: apiKey } : env;
+  }
+
   /**
    * `editToolCall` results carry `beforeFullFileContent` and a unified diff,
    * and `deleteToolCall` reports removals with the file's previous contents —
@@ -122,6 +138,21 @@ export class CursorAgentProvider extends HeadlessCliAgentProvider {
    */
   static setExtensionPluginPathsLoader(loader: ((workspacePath: string) => Promise<string[]>) | null): void {
     CursorAgentProvider.extensionPluginPathsLoader = loader;
+  }
+
+  /** Whether Cursor accepts an account's API key: `--list-models` warns about a key it rejects. */
+  static async checkApiKey(apiKey: string): Promise<CursorKeyCheck> {
+    const command = CursorAgentProvider.cursorPathLoader?.() ?? 'cursor-agent';
+    const { execFile } = await import('child_process');
+    return new Promise(resolve => {
+      execFile(command, ['--list-models'], {
+        timeout: 20_000,
+        encoding: 'utf8',
+        env: { ...buildHeadlessChildEnvironment(CursorAgentProvider.loaders()), CURSOR_API_KEY: apiKey },
+      }, (error, stdout, stderr) => {
+        resolve(error && !stdout ? { valid: false, message: error.message } : interpretCursorKeyCheck(`${stdout}\n${stderr}`));
+      });
+    });
   }
 
   /**

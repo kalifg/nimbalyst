@@ -13,6 +13,8 @@ export interface ExternalSessionRef {
   titleKind?: "fallback" | "generated" | "explicit";
   model?: string;
   parentToolUseId?: string;
+  /** The agent account whose log directory holds this session; "default" is the CLI's global login. */
+  accountId?: string;
   /** A fork's header identifies the copied parent metadata immediately after it. */
   codexInheritedMeta?: { id: string; byteOffset: number };
 }
@@ -74,6 +76,8 @@ export interface ExternalDiscoverOptions {
 
 export interface ExternalSessionSource {
   readonly providerId: ExternalProviderId;
+  /** Provider log root that discovered files live under. */
+  readonly root?: string;
   /** Includes ancestors needed to observe date rollover / late sidecar creation. */
   watchRoots(workspaces: string[]): string[];
   /** Bounded discovery page. Repeated calls cycle through candidates; scope is required. */

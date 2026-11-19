@@ -54,6 +54,7 @@ import {
   getDefaultThinkingMode,
 } from '../../utils/store';
 import { getAIProviderOverridesWithWorktreeFallback } from '../../utils/aiSettingsMerge';
+import { sessionAccountRuntime } from '../agentAccounts/agentAccountService';
 import { DocumentContextService } from '@nimbalyst/runtime';
 import { getSyncProvider } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
@@ -840,10 +841,12 @@ export class AIService {
     const apiKey = this.getApiKeyForProvider('claude-code', effectiveWorkspacePath);
 
     const effortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+    const accountRuntime = await sessionAccountRuntime(session, effectiveWorkspacePath);
     const config: ProviderConfig = {
       maxTokens: (session.providerConfig as any)?.maxTokens,
       temperature: (session.providerConfig as any)?.temperature,
       ...(apiKey ? { apiKey } : {}),
+      ...accountRuntime,
       ...(effortLevel && { effortLevel }),
       thinkingMode: resolveThinkingMode((session.metadata as any)?.thinkingMode, getDefaultThinkingMode()),
     };

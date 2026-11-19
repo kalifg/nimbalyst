@@ -5,6 +5,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getProviderIcon } from '@nimbalyst/runtime/ui/icons/ProviderIcons';
 import { advancedSettingsAtom } from '../../../store/atoms/appSettings';
 import { isProviderVisible } from '../../../utils/chatProviderVisibility';
+import { PROJECT_AI_SETTINGS_CHANGED_EVENT } from '../../../store/listeners/projectAgentDefaultsListeners';
 
 interface ProviderOverride {
   enabled?: boolean;
@@ -14,9 +15,23 @@ interface ProviderOverride {
 }
 
 interface AIProviderOverrides {
+  defaultModel?: string;
   defaultProvider?: string;
+  accountByProvider?: Record<string, string>;
   providers?: Record<string, ProviderOverride>;
 }
+
+interface AgentAccount {
+  id: string;
+  provider: string;
+  label: string;
+}
+
+const ACCOUNT_PROVIDERS: Array<{ id: string; name: string }> = [
+  { id: 'claude-code', name: 'Claude Code account' },
+  { id: 'openai-codex', name: 'Codex account' },
+  { id: 'cursor-agent', name: 'Cursor account' },
+];
 
 interface GlobalProviderSettings {
   enabled?: boolean;
@@ -61,6 +76,7 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
   const [globalApiKeys, setGlobalApiKeys] = useState<Record<string, string>>({});
   const [projectOverrides, setProjectOverrides] = useState<AIProviderOverrides>({});
   const [availableModels, setAvailableModels] = useState<Record<string, Model[]>>({});
+  const [agentAccounts, setAgentAccounts] = useState<AgentAccount[]>([]);
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
   const [trackerAutomationOverride, setTrackerAutomationOverride] = useState<TrackerAutomationOverride | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
@@ -101,6 +117,12 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
         console.error('Failed to load tracker automation override:', err);
       }
 
+      try {
+        setAgentAccounts(await window.electronAPI.invoke('agent-accounts:list'));
+      } catch (err) {
+        console.error('Failed to load agent accounts:', err);
+      }
+
       // Load available models
       try {
         const modelsResult = await window.electronAPI.aiGetAllModels();
@@ -122,6 +144,7 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
     try {
       await window.electronAPI.invoke('ai:saveProjectSettings', workspacePath, projectOverrides);
       await window.electronAPI.invoke('ai:saveProjectTrackerAutomation', workspacePath, trackerAutomationOverride);
+      window.dispatchEvent(new Event(PROJECT_AI_SETTINGS_CHANGED_EVENT));
       setHasChanges(false);
       await loadSettings();
     } catch (error) {
@@ -245,7 +268,31 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
 
   const hasAnyOverrides = () => {
     return (projectOverrides.providers && Object.keys(projectOverrides.providers).length > 0) ||
-           projectOverrides.defaultProvider !== undefined;
+           projectOverrides.defaultProvider !== undefined ||
+           projectOverrides.defaultModel !== undefined ||
+           projectOverrides.accountByProvider !== undefined;
+  };
+
+  const handleDefaultModelChange = (modelId: string) => {
+    setProjectOverrides(prev => {
+      const next = { ...prev };
+      if (modelId) next.defaultModel = modelId;
+      else delete next.defaultModel;
+      return next;
+    });
+    setHasChanges(true);
+  };
+
+  const handleAccountChange = (providerId: string, accountId: string) => {
+    setProjectOverrides(prev => {
+      const accountByProvider = { ...prev.accountByProvider };
+      if (accountId) accountByProvider[providerId] = accountId;
+      else delete accountByProvider[providerId];
+      const next: AIProviderOverrides = { ...prev, accountByProvider };
+      if (Object.keys(accountByProvider).length === 0) delete next.accountByProvider;
+      return next;
+    });
+    setHasChanges(true);
   };
 
   if (loading) {
@@ -267,6 +314,59 @@ export function ProjectAIProvidersPanel({ workspacePath, workspaceName }: Projec
       </div>
 
       <div className="panel-content flex-1 overflow-y-auto">
+        <div
+          data-testid="project-agent-defaults"
+          className="project-agent-defaults mb-4 p-4 rounded-lg border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] flex flex-col gap-3"
+        >
+          <div>
+            <h3 className="m-0 text-sm font-medium text-[var(--nim-text)]">New sessions</h3>
+            <p className="m-0 mt-1 text-xs text-[var(--nim-text-muted)]">
+              The model and login new sessions in this project start with. A session keeps the account it started with.
+            </p>
+          </div>
+          <label className="flex items-center justify-between gap-3 text-xs text-[var(--nim-text)]">
+            Default model
+            <select
+              data-testid="project-default-model"
+              value={projectOverrides.defaultModel ?? ''}
+              onChange={event => handleDefaultModelChange(event.target.value)}
+              className="min-w-[220px] py-1.5 px-2 rounded-md bg-[var(--nim-bg)] border border-[var(--nim-border)] text-[var(--nim-text)]"
+            >
+              <option value="">Use the global default</option>
+              {Object.entries(availableModels).map(([providerId, models]) => (
+                <optgroup key={providerId} label={providerId}>
+                  {models.map(model => (
+                    <option key={model.id} value={model.id}>{model.name}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          {ACCOUNT_PROVIDERS.map(({ id, name }) => {
+            const choices = agentAccounts.filter(account => account.provider === id);
+            const chosen = projectOverrides.accountByProvider?.[id] ?? '';
+            const chosenIsMissing = chosen !== '' && !choices.some(account => account.id === chosen);
+            if (choices.length === 0 && !chosenIsMissing) return null;
+            return (
+              <label key={id} className="flex items-center justify-between gap-3 text-xs text-[var(--nim-text)]">
+                {name}
+                <select
+                  data-testid={`project-account-${id}`}
+                  value={chosen}
+                  onChange={event => handleAccountChange(id, event.target.value)}
+                  className="min-w-[220px] py-1.5 px-2 rounded-md bg-[var(--nim-bg)] border border-[var(--nim-border)] text-[var(--nim-text)]"
+                >
+                  <option value="">Default login</option>
+                  {choices.map(account => (
+                    <option key={account.id} value={account.id}>{account.label}</option>
+                  ))}
+                  {chosenIsMissing && <option value={chosen}>Removed account</option>}
+                </select>
+              </label>
+            );
+          })}
+        </div>
+
         <div className="providers-list flex flex-col gap-3">
           {PROVIDERS.filter((provider) => isProviderVisible(provider.id, {
             revealAll: showDirectChatProviders,

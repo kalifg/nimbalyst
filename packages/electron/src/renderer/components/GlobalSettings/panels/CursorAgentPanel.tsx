@@ -1,6 +1,7 @@
 import React from 'react';
 import { ProviderConfig } from '../../Settings/SettingsView';
 import { HeadlessCliProviderPanel } from './HeadlessCliProviderPanel';
+import { AgentAccountsSection } from './AgentAccountsSection';
 
 interface CursorAgentPanelProps {
   config: ProviderConfig;
@@ -9,6 +10,7 @@ interface CursorAgentPanelProps {
 
 export function CursorAgentPanel({ config, onToggle }: CursorAgentPanelProps) {
   return (
+    <>
     <HeadlessCliProviderPanel
       config={config}
       onToggle={onToggle}
@@ -23,5 +25,7 @@ export function CursorAgentPanel({ config, onToggle }: CursorAgentPanelProps) {
       // edit, plus a typed delete carrying the removed file's contents.
       fileChangeFidelity="structured"
     />
+    {config.enabled && <AgentAccountsSection provider="cursor-agent" />}
+    </>
   );
 }

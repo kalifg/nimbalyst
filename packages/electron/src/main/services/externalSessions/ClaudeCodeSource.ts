@@ -39,7 +39,7 @@ type ClaudeTitleState = Partial<
 
 export class ClaudeCodeSource implements ExternalSessionSource {
   readonly providerId = "claude-code" as const;
-  private readonly root: string;
+  readonly root: string;
   private readonly discovery = new BoundedDiscovery();
   private readonly headers = new AcceptedHeaderCache();
   private readonly titles = new Map<string, ClaudeTitleState>();

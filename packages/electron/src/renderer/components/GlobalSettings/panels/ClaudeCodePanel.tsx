@@ -1,4 +1,5 @@
 import { ClaudeRuntimeStatus } from './ClaudeRuntimeStatus';
+import { AgentAccountsSection } from './AgentAccountsSection';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
@@ -614,6 +615,8 @@ export function ClaudeCodePanel({
               )}
             </div>
           </div>
+
+          {scope !== 'project' && <AgentAccountsSection provider="claude-code" workspacePath={workspacePath} />}
 
           <AvailableModelsSection
             models={availableModels}

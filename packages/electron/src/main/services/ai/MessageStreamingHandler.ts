@@ -142,6 +142,8 @@ import type Store from 'electron-store';
 import type { AIService } from './AIService';
 import type { HooklessAgentFileWatcher } from './HooklessAgentFileWatcher';
 import type { WorkspaceFileAttributionMode } from '../WorkspaceFileAttributionPolicy';
+import { sessionAccountRuntime } from '../agentAccounts/agentAccountService';
+import { claudeUsageService } from '../ClaudeUsageService';
 import {
   attributionModeForFileChangeFidelity,
   fileChangeFidelityForProviderType,
@@ -636,10 +638,12 @@ export class MessageStreamingHandler {
       }
 
       const reinitEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+      const reinitAccountRuntime = await sessionAccountRuntime(session, workspacePath);
       const reinitConfig: any = {
         apiKey,
         maxTokens: (session.providerConfig as any)?.maxTokens,
         temperature: (session.providerConfig as any)?.temperature,
+        ...reinitAccountRuntime,
         // Effort level: explicit session value, else the app-wide default the
         // selector displays (Opus 4.6 adaptive reasoning).
         ...(reinitEffortLevel && { effortLevel: reinitEffortLevel }),
@@ -1334,6 +1338,7 @@ export class MessageStreamingHandler {
         // Refresh provider config every turn so auth/key changes in settings apply immediately.
         const refreshedConfig = await setup.stage('runtime-config', () => this.svc.buildClaudeCodeRuntimeConfig(session, effectiveWorkspacePath));
         await setup.stage('initialize', () => provider.initialize(refreshedConfig));
+        claudeUsageService.setActiveAccountConfigDir(refreshedConfig.accountConfigDir);
 
         //   messageLength: message.length,
         //   hasContext: !!documentContext,
@@ -1348,10 +1353,12 @@ export class MessageStreamingHandler {
         // Refresh credentials every turn for all providers so key changes in settings apply immediately.
         const freshApiKey = this.svc.getApiKeyForProvider(session.provider, effectiveWorkspacePath);
         const turnEffortLevel = resolveEffortLevel((session.metadata as any)?.effortLevel, getDefaultEffortLevel());
+        const turnAccountRuntime = await sessionAccountRuntime(session, effectiveWorkspacePath);
         const turnConfig: any = {
           apiKey: freshApiKey,
           maxTokens: (session.providerConfig as any)?.maxTokens,
           temperature: (session.providerConfig as any)?.temperature,
+          ...turnAccountRuntime,
           ...(turnEffortLevel && { effortLevel: turnEffortLevel }),
         };
         const fullTurnModel = session.model || session.providerConfig?.model;
