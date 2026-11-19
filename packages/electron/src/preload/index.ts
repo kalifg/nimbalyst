@@ -303,6 +303,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   },
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  localModsState: () => ipcRenderer.invoke('local-mods:state'),
+  localModsLog: (requestId: string) => ipcRenderer.invoke('local-mods:log-tail', requestId),
+  localModsRepairDraft: (requestId: string) => ipcRenderer.invoke('local-mods:repair-draft', requestId),
+  localModsLaunchRepair: (input: import('../shared/localMods').ModRepairInput) => ipcRenderer.invoke('local-mods:repair-launch', input),
+  localModsPendingRepair: () => ipcRenderer.invoke('local-mods:repair-pending'),
+  localModsCommand: (command: import('../shared/localMods').ModCommand) => ipcRenderer.invoke('local-mods:command', command),
+  openLocalMods: () => ipcRenderer.invoke('local-mods:open'),
   getBuildPatches: () => ipcRenderer.invoke('get-build-patches'),
   setTheme: (theme: string) => ipcRenderer.invoke('set-theme', theme),
   setTitleBarOverlayColors: (colors: { color: string; symbolColor: string; backgroundColor?: string }) =>
