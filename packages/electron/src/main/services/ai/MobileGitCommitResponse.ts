@@ -1,3 +1,4 @@
+import { resolveGitCommitProposalTarget } from '../gitCommitProposalTarget';
 import { BrowserWindow, ipcMain } from "electron";
 import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
 import { AgentMessagesRepository } from "@nimbalyst/runtime/storage/repositories/AgentMessagesRepository";
@@ -235,6 +236,7 @@ export async function handleGitCommitResponse(
     try {
       if (!proposalRecord) throw new Error("Cannot find this commit proposal. Refresh the session before answering.");
       assertFilesInProposalRecord(proposalRecord, response.files, workspacePath);
+      await resolveGitCommitProposalTarget(sessionId, workspacePath, response.files);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       log.warn("[GitCommit mobile] Refused:", detail);

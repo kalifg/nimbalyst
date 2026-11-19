@@ -104,7 +104,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Workstream editor tabs (multi-file editing per session)
 - Workstream session tabs (switch between child sessions)
 - Agent-to-agent session spawning (`/launch-new-session`, `spawn_session`, and `create_session`) places workers beneath their caller and shares the tree's files, tabs, and overview; isolated sessions and workers launched into another worktree remain separate roots managed by their caller; each spawn chooses how the worker reports back (`reporting`: none by default, final response only, or mid-run messages)
-- Cross-project work with no access configuration — sessions in any local project can discover, create, spawn and prompt sessions in other projects, read and update their tasks (tracker items), link tasks, pull requests and sessions across projects, and propose commits into any git repository; Workspace Root Groups in **Settings → Agent Features** share filesystem access and trust across a multi-repo directory
+- Cross-project work with no access configuration — sessions in any local project can discover, create, spawn and prompt sessions in other projects, read and update their tasks (tracker items), link tasks, pull requests and sessions across projects, and propose commits in configured repository roots or registered sibling worktrees; Workspace Root Groups in **Settings → Agent Features** share filesystem access and trust across a multi-repo directory
 - Launching sessions can select a child session's reasoning effort, and coordinating sessions can interrupt a running session to deliver an instruction immediately
 
 ## Session Kanban Board

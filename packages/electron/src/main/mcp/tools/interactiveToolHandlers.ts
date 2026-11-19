@@ -24,7 +24,6 @@ import { markToolResultPersisted } from "../../services/ai/claudeCliToolResultSe
 import {
   resolveClaudeCliToolPermission,
   normalizeToolPermissionAnswer,
-  parseToolPermissionResponseRecord,
   type ToolPermissionAnswer,
 } from "../../services/ai/claudeCliToolPermission";
 import {
@@ -35,7 +34,7 @@ import { broadcastMessageLogged } from "../../services/ai/claudeCliUserPromptLog
 import { ClaudeSettingsManager } from "../../services/ClaudeSettingsManager";
 import { getPermissionService } from "../../services/PermissionService";
 import { SessionCommitService } from "../../services/SessionCommitService";
-import { resolveGitCommitProposalTarget } from "../../services/gitCommitProposalTarget";
+import { resolveGitCommitProposalTarget, revalidateProposalSelection } from "../../services/gitCommitProposalTarget";
 import { isGitLockFailure, noCommitNote, readProposalOutcome } from "../../services/commitOutcomeCheck";
 import { COMMIT_TARGET_VERSION } from "../../services/ai/proposalCommitTarget";
 import { cancelCommitProposalOnce, commitProposalIdentity, runCommitProposalOnce } from "../../services/ai/CommitProposalExecution";
@@ -147,7 +146,7 @@ IMPORTANT: First call get_session_edited_files, cross-reference with git status,
 
 A directory path stages every modified, deleted and untracked non-ignored file under it, like \`git add <dir>\`. The user sees the expanded list. When the user reviews by hand, files under the directory edited only by other sessions arrive unchecked; with auto-commit on, every expanded file is committed. Use excludePaths to leave out specific files or subfolders. An ignored directory, a directory with no changes, a nested repository, or more than 2000 files is rejected.
 
-Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target attached repositories. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it.
+Relative paths target the session's checkout (its worktree when linked). Absolute paths may also target repositories in configured workspace roots, including attached folders. Files outside these roots are rejected. If the work lives in another worktree of the session's repository (listed by \`git worktree list\`), pass that worktree's absolute path as workingDirectory; all files must be in it.
 
 ONE REPOSITORY PER CALL. A commit cannot span repositories. If the files you are committing live in more than one repository (a workspace can have attached folders that are their own checkouts), call this tool once per repository — each call with only that repository's files and a commit message describing that repository's change. A call whose files span repositories is rejected.
 
@@ -782,12 +781,15 @@ async function runGitCommitProposal(
       targetSessionId,
       proposalId,
       commitProposalIdentity(target.workspacePath, commitMessage, filePaths, undefined, target.repoPath),
-      () => executeGitCommitAcrossRepos(
-        target.workspacePath,
-        commitMessage,
-        filePaths,
-        { logContext: "[git:auto-commit]", env: getGitSubprocessEnv(), repoPath: target.repoPath, signal: abortCommit.signal }
-      ),
+      async () => {
+        await revalidateProposalSelection(targetSessionId, target.workspacePath, target.repoPath, filePaths, !!target.worktree);
+        return executeGitCommitAcrossRepos(
+          target.workspacePath,
+          commitMessage,
+          filePaths,
+          { logContext: "[git:auto-commit]", env: getGitSubprocessEnv(), repoPath: target.repoPath, signal: abortCommit.signal }
+        );
+      },
     );
 
     let outcomeNote = "";

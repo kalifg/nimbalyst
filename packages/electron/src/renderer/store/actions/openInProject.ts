@@ -4,8 +4,8 @@ import { errorNotificationService } from '../../services/ErrorNotificationServic
 import { prNavigateRequestAtom } from '../atoms/pullRequests';
 import { selectTrackerItemInProject } from '../atoms/trackers';
 import { setWindowModeAtom } from '../atoms/windowMode';
-import { activateProject } from '../listeners/workspaceActivationListeners';
-import { navigateToNotificationSession } from './sessionNotificationNavigation';
+import { activateRailProject } from './activateRailProject';
+import { openSessionInOwningProject } from './sessionNotificationNavigation';
 
 export type ProjectNavigationTarget =
   | { kind: 'pull-request'; remote: string; prNumber: number }
@@ -25,14 +25,14 @@ export async function openInProject(
   target: ProjectNavigationTarget,
 ): Promise<boolean> {
   if (target.kind === 'session') {
-    return navigateToNotificationSession({
+    return openSessionInOwningProject({
       sessionId: target.sessionId,
       workspacePath,
       sourceLabel: target.title || `Session ${target.sessionId.slice(0, 8)}`,
     });
   }
 
-  if (!(await activateProject(store, workspacePath))) {
+  if (!(await activateRailProject(workspacePath))) {
     errorNotificationService.showWarning(
       `Could not open ${projectName(workspacePath)}`,
       'Nimbalyst could not switch to that project. Close a project from the rail, then retry.',

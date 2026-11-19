@@ -138,7 +138,7 @@ The agent will ask before accessing any path outside the project, giving you a c
 
 ## Cross-Project Work, Additional Directories & Workspace Root Groups
 
-Agents are not restricted between local projects. From any project, a session can list, search, create, spawn, and prompt sessions in another project; read, create, update, and link tracker items there; link pull requests across projects; and propose a commit into any git repository on the machine. Each commit proposal still targets exactly one repository and follows the auto-commit preference. Local issue numbers (such as `NIM.4`) resolve only inside their own project, and an explicit `workingDirectory` on a commit proposal must be a registered worktree of the session's repository.
+Agents are not restricted between local projects. From any project, a session can list, search, create, spawn, and prompt sessions in another project; read, create, update, and link tracker items there; link pull requests across projects; and propose commits in configured repository roots or registered sibling worktrees. Each commit proposal still targets exactly one repository and follows the auto-commit preference. Local issue numbers (such as `NIM.4`) resolve only inside their own project, and an explicit `workingDirectory` on a commit proposal must be a registered worktree of the session's repository.
 
 The single policy check is `canAccessProjectSessions` in `packages/electron/src/main/services/sessionAccessPolicy.ts`. Every cross-project path calls it, so restrictions can be reintroduced there.
 
