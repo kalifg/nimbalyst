@@ -1,4 +1,5 @@
 import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
+import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import {
   getRecordFieldStr,
   getRecordPriority,
@@ -25,6 +26,31 @@ export function isTrackerLaunchForWorkspace(
   workspacePath: string | null | undefined,
 ): context is TrackerLaunchContext {
   return !!context && !!context.workspacePath && context.workspacePath === workspacePath;
+}
+
+type Invoke = (channel: string, ...args: unknown[]) => Promise<any>;
+
+/**
+ * Create an agent session linked to the tracker item, with its prompt drafted.
+ * The provider follows the user's default model so a Codex-only install does
+ * not launch a failing claude-code session (nimbalyst#176).
+ */
+export async function createTrackerSession(
+  context: TrackerLaunchContext,
+  options: { workspacePath: string; defaultModel: string | null | undefined; invoke: Invoke },
+): Promise<string> {
+  const { workspacePath, defaultModel, invoke } = options;
+  const provider = (defaultModel ? ModelIdentifier.tryParse(defaultModel) : null)?.provider || 'claude-code';
+  const result = await invoke('sessions:create', {
+    session: { id: crypto.randomUUID(), provider, model: defaultModel, title: 'New Session' },
+    workspaceId: workspacePath,
+  });
+  if (!result?.success || !result.id) {
+    throw new Error(result?.error || 'The session could not be created.');
+  }
+  await invoke('tracker:link-session', { trackerId: context.trackerLinkId, sessionId: result.id });
+  await invoke('ai:saveDraftInput', result.id, context.draftInput, workspacePath);
+  return result.id;
 }
 
 /** Validate at submission: the project can change while the branch picker is open. */

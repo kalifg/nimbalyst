@@ -5,6 +5,7 @@ import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import {
   assertTrackerItemInWorkspace,
   buildTrackerLaunchContext,
+  createTrackerSession,
   createTrackerWorktreeSession,
   deriveTrackerWorktreeName,
   isTrackerLaunchForWorkspace,
@@ -105,6 +106,38 @@ describe('isTrackerLaunchForWorkspace', () => {
     expect(isTrackerLaunchForWorkspace(pending, '/repo')).toBe(true);
     expect(isTrackerLaunchForWorkspace(pending, '/other-repo')).toBe(false);
     expect(isTrackerLaunchForWorkspace({ ...pending, workspacePath: undefined }, undefined)).toBe(false);
+  });
+});
+
+describe('createTrackerSession', () => {
+  it("uses the default model's provider, links the item and drafts its prompt", async () => {
+    const context = buildTrackerLaunchContext('feature_1624', makeTrackerRecord());
+    const invoke = vi.fn(async (channel: string, payload?: any) =>
+      channel === 'sessions:create' ? { success: true, id: payload.session.id } : { success: true });
+
+    const sessionId = await createTrackerSession(context, {
+      workspacePath: '/repo',
+      defaultModel: 'openai-codex:openai-codex-cli',
+      invoke,
+    });
+
+    expect(invoke.mock.calls).toEqual([
+      ['sessions:create', {
+        session: { id: sessionId, provider: 'openai-codex', model: 'openai-codex:openai-codex-cli', title: 'New Session' },
+        workspaceId: '/repo',
+      }],
+      ['tracker:link-session', { trackerId: 'feature_1624', sessionId }],
+      ['ai:saveDraftInput', sessionId, context.draftInput, '/repo'],
+    ]);
+  });
+
+  it('reports a failed create instead of linking a session that does not exist', async () => {
+    const context = buildTrackerLaunchContext('feature_1624', makeTrackerRecord());
+    const invoke = vi.fn(async () => ({ success: false, error: 'database locked' }));
+
+    await expect(createTrackerSession(context, { workspacePath: '/repo', defaultModel: null, invoke }))
+      .rejects.toThrow('database locked');
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -17,6 +17,9 @@
 import React, { useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { TrackerItemDetail } from '../TrackerMode/TrackerItemDetail';
+import { useLaunchTrackerSession } from '../TrackerMode/useLaunchTrackerSession';
+import { useLaunchTrackerWorktree } from '../TrackerMode/useLaunchTrackerWorktree';
+import { activeWorkspacePathAtom } from '../../store/atoms/openProjects';
 import {
   trackerResourceId,
   workstreamTrackerFocusAtom,
@@ -34,8 +37,6 @@ interface TrackerResourceEditorProps {
   onOpenTracker?: (trackerItemId: string) => void;
   /** Switch the workstream to Agent Mode for a spawned session. */
   onSwitchToAgentMode?: (sessionId: string) => void;
-  onLaunchSession?: (trackerItemId: string) => void;
-  onLaunchWorktree?: (trackerItemId: string) => void;
 }
 
 export const TrackerResourceEditor: React.FC<TrackerResourceEditorProps> = ({
@@ -45,8 +46,6 @@ export const TrackerResourceEditor: React.FC<TrackerResourceEditorProps> = ({
   onClose,
   onOpenTracker,
   onSwitchToAgentMode,
-  onLaunchSession,
-  onLaunchWorktree,
 }) => {
   const resourceId = trackerResourceId(trackerItemId);
   const focusKey = workstreamId ? `${workstreamId}::${resourceId}` : '';
@@ -59,6 +58,11 @@ export const TrackerResourceEditor: React.FC<TrackerResourceEditorProps> = ({
     },
     [workstreamId, resourceId, setTrackerFocus]
   );
+  // `workspacePath` is the worktree folder in a worktree workstream; the item
+  // and its new session belong to the project.
+  const projectPath = useAtomValue(activeWorkspacePathAtom);
+  const launchSession = useLaunchTrackerSession(projectPath);
+  const { launchWorktree, branchPicker } = useLaunchTrackerWorktree(projectPath);
 
   return (
     <div className="tracker-resource-editor flex flex-col h-full min-h-0 overflow-hidden bg-[var(--nim-bg)]">
@@ -68,12 +72,13 @@ export const TrackerResourceEditor: React.FC<TrackerResourceEditorProps> = ({
         onClose={onClose}
         onOpenItem={onOpenTracker}
         onSwitchToAgentMode={onSwitchToAgentMode}
-        onLaunchSession={onLaunchSession}
-        onLaunchWorktree={onLaunchWorktree}
+        onLaunchSession={launchSession}
+        onLaunchWorktree={launchWorktree}
         enableContentFocus
         contentFocus={workstreamId ? contentFocus : undefined}
         onContentFocusChange={workstreamId ? handleContentFocusChange : undefined}
       />
+      {branchPicker}
     </div>
   );
 };
