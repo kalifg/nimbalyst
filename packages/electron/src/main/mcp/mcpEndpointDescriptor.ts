@@ -69,3 +69,19 @@ export function removeMcpEndpointDescriptor(): void {
     /* non-fatal */
   }
 }
+
+export function writeOwnerEndpointDescriptor({ port, token }: Pick<WriteDescriptorParams, 'port' | 'token'>): void {
+  const dir = app.getPath('userData');
+  const temporary = fs.mkdtempSync(path.join(dir, '.owner-endpoint-'));
+  try {
+    const file = path.join(temporary, 'descriptor');
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, port, token }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(file, path.join(dir, 'owner-endpoint.json'));
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+export function removeOwnerEndpointDescriptor(): void {
+  fs.rmSync(path.join(app.getPath('userData'), 'owner-endpoint.json'), { force: true });
+}

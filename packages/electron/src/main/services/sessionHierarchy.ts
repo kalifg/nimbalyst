@@ -1,3 +1,4 @@
+import { ownerSessionChecks } from './ownerSessionTransaction';
 import { createHierarchySyncMethods, newHierarchyIntent } from './sessionHierarchySyncStore';
 import { sessionMetadataMergeSql } from './sessionMetadataMerge';
 import type { SessionStore, CreateSessionPayload } from '@nimbalyst/runtime/ai/adapters/sessionStore';
@@ -296,6 +297,7 @@ export async function deleteSessionAndLiftChildren(db: HierarchyDatabase, sessio
       : child.created_by_session_id ?? null,
   }));
   await db.runTransaction([
+    ...ownerSessionChecks('delete', sessionId),
     ...changes.map(({ child, parentId, managerId }) => {
       const patch = { ...(child.created_by_session_id === sessionId ? managerReassignmentMetadata(child, managerId) : {}), hierarchySyncIntent: newHierarchyIntent(parentId, managerId) };
       return {

@@ -262,15 +262,13 @@ export function createSyncedSessionStore(
     },
 
     async delete(sessionId: string): Promise<void> {
-      // Push deletion to sync first
+      await baseStore.delete(sessionId);
       if (connectedSessions.has(sessionId)) {
         await pushToSync(sessionId, { type: 'session_deleted' });
         syncProvider.disconnect(sessionId);
         connectedSessions.delete(sessionId);
       }
 
-      // Then delete from base store
-      await baseStore.delete(sessionId);
     },
 
     async updateTitleIfNotNamed(

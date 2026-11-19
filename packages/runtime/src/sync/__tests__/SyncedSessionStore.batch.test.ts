@@ -23,3 +23,15 @@ it('preserves batch hydration through the sync decorator for a heavily linked fi
   expect(get).not.toHaveBeenCalled();
   expect(connect).not.toHaveBeenCalled();
 });
+
+it('keeps the remote session connected when the local delete is refused', async () => {
+  const pushChange = vi.fn(), disconnect = vi.fn();
+  const store = createSyncedSessionStore({
+    create: vi.fn(), delete: async () => { throw Error('Busy'); }
+  } as unknown as SessionStore, { connect: vi.fn(), pushChange, disconnect } as unknown as SyncProvider);
+  await store.create({ id:'s', workspaceId:'/p', provider:'claude-code' });
+  pushChange.mockClear();
+  await expect(store.delete('s')).rejects.toThrow('Busy');
+  expect(pushChange).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+});

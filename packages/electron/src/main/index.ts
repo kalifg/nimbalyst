@@ -173,8 +173,13 @@ import {
 import { cliManager } from './services/CLIManager';
 import { initEnhancedPath, getEnhancedPath, getShellEnvironment } from './services/shellEnvironment';
 import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState, getActiveExtensionShortNames } from './mcp/httpServer';
+import { randomBytes } from 'node:crypto';
+import { handleOwnerSessionRequest } from './mcp/ownerSessionRequests';
+import { createOwnerSessionActions } from './services/ownerSessionActions';
 import {
   getMcpEndpointDescriptorPath,
+  writeOwnerEndpointDescriptor,
+  removeOwnerEndpointDescriptor,
   writeMcpEndpointDescriptor,
   removeMcpEndpointDescriptor,
   type EndpointWorkspace,
@@ -2787,7 +2792,12 @@ app.whenReady().then(async () => {
     }
 
     try {
-        const result = await startMcpHttpServer(3456);
+        const ownerToken = randomBytes(32).toString('hex');
+        const result = await startMcpHttpServer(3456, (req, res) => {
+            const { approveOwnerSessionActions, applyOwnerSessionAction, sessionTitle } = createOwnerSessionActions();
+            return handleOwnerSessionRequest(req, res, ownerToken, approveOwnerSessionActions, applyOwnerSessionAction,
+                { directory: app.getPath('userData'), title: sessionTitle });
+        });
         mcpHttpServer = result.httpServer;
         logger.mcp.info('MCP SSE server started on port', result.port);
 
@@ -2824,6 +2834,7 @@ app.whenReady().then(async () => {
                 token: mcpAuthToken,
                 workspaces: collectOpenWorkspaces(),
             });
+            writeOwnerEndpointDescriptor({ port: result.port, token: ownerToken });
         } catch (descriptorError) {
             logger.mcp.error('Failed to publish MCP endpoint descriptor:', descriptorError);
         }
@@ -3698,6 +3709,7 @@ app.on('before-quit', async (event) => {
         // discovered after this instance exits.
         try {
             removeMcpEndpointDescriptor();
+            removeOwnerEndpointDescriptor();
         } catch (e) {}
 
         // Clean up MCP config service file watchers

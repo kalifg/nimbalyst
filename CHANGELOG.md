@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mermaid code blocks in agent replies render as diagrams in the session transcript.
 - Extensions can ask for permission to queue prompts on any existing session in their project, not only sessions they created
 - Extension panels can show a markdown file in the editor beside their own content instead of switching to the files view
+- Local tools can propose session archives, restores and permanent deletions for approval in the desktop app.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
