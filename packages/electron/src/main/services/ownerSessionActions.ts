@@ -129,6 +129,10 @@ export function createOwnerSessionActions() {
   let cutoff: number | undefined;
 
   return {
+    sessionTitle(id: string): string | null {
+      return targets.get(id)?.find(row => row.id === id)?.title ?? null;
+    },
+
     async approveOwnerSessionActions(action: OwnerAction, ids: readonly string[], archiveScope?: ArchiveScope, activityBefore?: number) {
       if (showing) throw new Error('Another session action is awaiting approval');
       showing = true;

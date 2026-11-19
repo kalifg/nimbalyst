@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createOwnerAudit } from './ownerSessionAudit';
 
 const actions = ['archive', 'restore', 'delete'] as const;
 export type OwnerAction = typeof actions[number];
@@ -24,6 +25,7 @@ export async function handleOwnerSessionRequest(
   req: IncomingMessage, res: ServerResponse, token: string,
   authorize: (action: OwnerAction, targets: readonly string[], archiveScope?: ArchiveScope, activityBefore?: number) => Promise<boolean>,
   apply: (action: OwnerAction, target: string) => Promise<void>,
+  audit: { directory: string; title: (id: string) => string | null },
 ): Promise<void> {
   const send = (status: number, body: object) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -54,19 +56,50 @@ export async function handleOwnerSessionRequest(
   }
   if (!validRequest(data)) return send(400, { error: 'Expected one action and 1–500 distinct session IDs' });
   const { action, sessionIds } = data;
+  const record = createOwnerAudit(audit.directory, action, req.headers['user-agent'] ?? '', token);
+  let disposition: 'declined' | 'authorization-unavailable' | 'disconnected' | undefined;
   try {
-    if (!await authorize(action, sessionIds, data.archiveScope, data.activityBefore)) return send(403, { error: 'Owner authorization required' });
+    if (!await authorize(action, sessionIds, data.archiveScope, data.activityBefore)) disposition = 'declined';
+    else if (res.destroyed) disposition = 'disconnected';
   } catch {
-    return send(503, { error: 'Owner authorization unavailable' });
+    disposition = 'authorization-unavailable';
   }
-  if (res.destroyed) return;
+  if (disposition) {
+    try {
+      for (const id of sessionIds) await record(id, audit.title(id), disposition);
+    } catch {
+      return send(503, { error: 'Audit unavailable. No session action was attempted.' });
+    }
+    if (disposition === 'disconnected') return;
+    return disposition === 'declined' ? send(403, { error: 'Owner authorization required' })
+      : send(503, { error: 'Owner authorization unavailable' });
+  }
   const results = [];
+  let auditFailed = false;
   for (const sessionId of sessionIds) {
+    const title = audit.title(sessionId);
+    try {
+      if (!auditFailed) await record(sessionId, title, 'started');
+    } catch {
+      auditFailed = true;
+    }
+    if (auditFailed) {
+      results.push({ sessionId, error: 'Audit unavailable. Action not attempted.' });
+      continue;
+    }
+    let error: string | undefined;
     try {
       await apply(action, sessionId);
-      results.push({ sessionId, ok: true });
     } catch (err) {
-      results.push({ sessionId, error: err instanceof Error ? err.message : 'Session action failed' });
+      error = err instanceof Error ? err.message || 'Session action failed' : 'Session action failed';
+    }
+    try {
+      await record(sessionId, title, error ? 'failed' : 'succeeded');
+      results.push(error ? { sessionId, error } : { sessionId, ok: true });
+    } catch {
+      auditFailed = true;
+      results.push({ sessionId, error: error ? 'Action failed and its final audit receipt could not be saved. Check Nimbalyst before retrying.'
+        : 'Action applied, but its final audit receipt could not be saved. Check Nimbalyst before retrying.' });
     }
   }
   send(200, { results });

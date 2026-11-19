@@ -2756,8 +2756,9 @@ app.whenReady().then(async () => {
     try {
         const ownerToken = randomBytes(32).toString('hex');
         const result = await startMcpHttpServer(3456, (req, res) => {
-            const { approveOwnerSessionActions, applyOwnerSessionAction } = createOwnerSessionActions();
-            return handleOwnerSessionRequest(req, res, ownerToken, approveOwnerSessionActions, applyOwnerSessionAction);
+            const { approveOwnerSessionActions, applyOwnerSessionAction, sessionTitle } = createOwnerSessionActions();
+            return handleOwnerSessionRequest(req, res, ownerToken, approveOwnerSessionActions, applyOwnerSessionAction,
+                { directory: app.getPath('userData'), title: sessionTitle });
         });
         mcpHttpServer = result.httpServer;
         logger.mcp.info('MCP SSE server started on port', result.port);
