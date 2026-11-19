@@ -55,7 +55,7 @@ export interface NotificationOptions {
   timeoutType?: 'default' | 'never';
 }
 
-type SessionRoute = Pick<NotificationOptions, 'sessionId' | 'workspacePath' | 'sourceLabel'>;
+type SessionRoute = NotificationOptions | SessionNotificationNavigationTarget;
 
 export type NotificationSkippedReason =
   | 'os_notifications_disabled'
