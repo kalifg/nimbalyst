@@ -25,6 +25,7 @@ import {
 } from '../../../utils/appActionLinks';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
+import { MermaidBlock } from './MermaidBlock';
 
 // Inject MarkdownRenderer styles once (for syntax highlighting, scrollbar, and overflow wrapper)
 const injectMarkdownRendererStyles = () => {
@@ -749,13 +750,23 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           </SyntaxHighlighter>
         );
         if (!isFencedBlock) return syntaxBlock;
-        return isSingleLine
+        const fencedBlock = isSingleLine
           ? <CodeBlockContainer codeString={codeString}>{syntaxBlock}</CodeBlockContainer>
           : (
             <OverflowWrapper persistKey={codeBlockPersistKey(node)} codeString={codeString}>
               {syntaxBlock}
             </OverflowWrapper>
           );
+        if (language.toLowerCase() === 'mermaid') {
+          return (
+            <MermaidBlock
+              source={codeString}
+              fallback={fencedBlock}
+              actions={<CodeBlockCopyButton codeString={codeString} />}
+            />
+          );
+        }
+        return fencedBlock;
       }
 
       // Code block without language

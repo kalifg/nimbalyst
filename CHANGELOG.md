@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude Code, Codex and Cursor can use several logins at once: add accounts in the provider settings, then pick the account and default model for each project's new sessions. A project's session import lists sessions from every account.
 - Question panels render clickable links and tracker or session chips in the question and option descriptions
 - Agents can archive the idle sessions they spawned, or restore a session, through `update_session_board`
+- Mermaid code blocks in agent replies render as diagrams in the session transcript.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
