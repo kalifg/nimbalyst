@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
-import { getDiffPeekSizeForInteractiveWidgetHost } from '../interactiveWidgetHostProxy';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getDiffPeekSizeForInteractiveWidgetHost, respondToRequestUserInput } from '../interactiveWidgetHostProxy';
 
 function makeHost(
   diffPeekSize: { width: number; height: number } | null,
@@ -39,5 +39,26 @@ describe('getDiffPeekSizeForInteractiveWidgetHost', () => {
     expect(
       getDiffPeekSizeForInteractiveWidgetHost(makeHost({ width: 720, height: 420 })),
     ).toEqual({ width: 720, height: 420 });
+  });
+});
+
+describe('respondToRequestUserInput', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([false, true])('rejects a refused response (cancelled=%s)', async (cancelled) => {
+    const invoke = vi.fn().mockResolvedValue({ success: false, error: 'This form is already closed.' });
+    vi.stubGlobal('window', { electronAPI: { invoke } });
+    const response = { answers: {}, cancelled };
+    await expect(respondToRequestUserInput('session-1', 'prompt-1', response))
+      .rejects.toThrow('This form is already closed.');
+    expect(invoke).toHaveBeenCalledWith('messages:respond-to-prompt', {
+      sessionId: 'session-1', promptId: 'prompt-1', promptType: 'request_user_input_request', response, respondedBy: 'desktop',
+    });
+  });
+
+  it('accepts a successful response', async () => {
+    vi.stubGlobal('window', { electronAPI: { invoke: vi.fn().mockResolvedValue({ success: true }) } });
+    await expect(respondToRequestUserInput('session-1', 'prompt-1', { answers: {}, cancelled: false }))
+      .resolves.toBeUndefined();
   });
 });

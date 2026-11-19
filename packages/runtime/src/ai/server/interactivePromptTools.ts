@@ -172,3 +172,11 @@ export function isBackgroundedToolAck(resultText: unknown): boolean {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return false;
   return BACKGROUNDED_TOOL_ACK.test(trimmed);
 }
+
+/**
+ * The `notifications/cancelled` reason a client sends when it stops waiting on
+ * a question it cannot hold open (Cursor fails every MCP call at 60s), while
+ * the user can still answer it. The server lets go of the call but leaves the
+ * prompt open, so the answer takes the no-live-waiter resume path.
+ */
+export const INTERACTIVE_PROMPT_RELEASE_REASON = 'Cursor Agent stops waiting for tools after 60 seconds';

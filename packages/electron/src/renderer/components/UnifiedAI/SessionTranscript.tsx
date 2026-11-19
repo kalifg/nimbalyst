@@ -34,7 +34,7 @@ import { SessionAIInput } from './SessionAIInput';
 import { PromptQueueList } from './PromptQueueList';
 import { PromptTemplateSourceNote } from './PromptTemplateSourceNote';
 import { TranscriptEmbeddedFileCard } from './TranscriptEmbeddedFileCard';
-import { getDiffPeekSizeForInteractiveWidgetHost } from './interactiveWidgetHostProxy';
+import { getDiffPeekSizeForInteractiveWidgetHost, respondToRequestUserInput } from './interactiveWidgetHostProxy';
 import { createFeedbackComposeHost } from '../FeedbackRequest/createFeedbackComposeHost';
 import { askFeedbackDestination } from '../FeedbackRequest/askFeedbackDestination';
 import { renderComposeArtifactPreview } from '../FeedbackRequest/lazyFeedbackOptionPreview';
@@ -1827,13 +1827,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       // RequestUserInput operations - durable prompt path
       requestUserInputSubmit: async (promptId: string, answers) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
-          sessionId,
-          promptId,
-          promptType: 'request_user_input_request' as const,
-          response: { answers, cancelled: false },
-          respondedBy: 'desktop' as const,
-        });
+        await respondToRequestUserInput(sessionId, promptId, { answers, cancelled: false });
         // Counts of each field type, no PII.
         const fieldTypeCounts: Record<string, number> = {};
         for (const a of Object.values(answers)) {
@@ -1846,13 +1840,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
         refreshPendingPrompts(sessionId);
       },
       requestUserInputCancel: async (promptId: string) => {
-        await window.electronAPI.invoke('messages:respond-to-prompt', {
-          sessionId,
-          promptId,
-          promptType: 'request_user_input_request' as const,
-          response: { answers: {}, cancelled: true },
-          respondedBy: 'desktop' as const,
-        });
+        await respondToRequestUserInput(sessionId, promptId, { answers: {}, cancelled: true });
         posthog?.capture('request_user_input_cancelled');
         refreshPendingPrompts(sessionId);
       },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractMessageText, extractUserPrompts } from '../metaAgentMessageText';
+import { extractMessageText, extractUserPrompts, isTurnFinalReply } from '../metaAgentMessageText';
 
 describe('extractMessageText', () => {
   describe('synthetic prompts and plain text', () => {
@@ -44,6 +44,20 @@ describe('extractMessageText', () => {
         message: { content: [{ type: 'tool_use', name: 'Read' }] },
       }));
       expect(text).toBeNull();
+    });
+  });
+
+  describe('Cursor Agent shape', () => {
+    it('treats a reasoning token row as no reply text', () => {
+      expect(extractMessageText(JSON.stringify({ type: 'thinking', subtype: 'delta', text: ' look' }))).toBeNull();
+    });
+
+    it('recognises only the turn-final reply row as the whole reply', () => {
+      const final = { type: 'item.completed', item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] } };
+      expect(isTurnFinalReply(JSON.stringify(final))).toBe(true);
+      expect(isTurnFinalReply(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Done.' } }))).toBe(false);
+      expect(isTurnFinalReply(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } }))).toBe(false);
+      expect(isTurnFinalReply('Done.')).toBe(false);
     });
   });
 

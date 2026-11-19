@@ -63,11 +63,6 @@ vi.mock('../../mcp/metaAgentServer', () => ({
   setMetaAgentToolFns: vi.fn(),
 }));
 vi.mock('../metaAgentNotificationSignature', () => ({ computeNotificationSignature: vi.fn() }));
-vi.mock('../metaAgentMessageText', () => ({
-  extractMessageText: (content: unknown) => (typeof content === 'string' ? content : ''),
-  extractUserPrompts: (messages: Array<{ direction: string; content: unknown }>) =>
-    messages.filter((m) => m.direction === 'input').map((m) => String(m.content)),
-}));
 vi.mock('../ai/claudeCliLauncherSingleton', () => ({
   ClaudeCliLauncherConfig: { setMetaAgentServerPort: vi.fn() },
 }));
@@ -166,6 +161,33 @@ describe('MetaAgentService buildSessionResultData full child response (FIX A)', 
     expect(data.recentMessages.at(-1)?.text).toBe('FINAL REPORT: all tests pass');
     expect(data.originalPrompt).toBe('original task');
     expect(data.userPrompts).toEqual(['original task', 'coordinator follow-up']);
+  });
+
+  it('reports a headless agent turn as its final reply, not its reasoning tokens and step narration', async () => {
+    const reply = 'Reviewed the diff.\n\nOne issue: the retry loop never backs off.';
+    const raw = (record: unknown, eventType: string) => ({
+      direction: 'output',
+      content: JSON.stringify(record),
+      metadata: { eventType },
+    });
+    vi.mocked(AgentMessagesRepository.list).mockResolvedValue([
+      { direction: 'input', content: 'review the PR', metadata: null },
+      ...['Let', ' me', ' look'].map((text) => raw({ type: 'thinking', subtype: 'delta', text }, 'thinking')),
+      raw({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'I\'ll read the diff.' }] } }, 'assistant'),
+      raw({ type: 'tool_call', subtype: 'started', call_id: 'c1', tool_call: { shellToolCall: { args: { command: 'git diff' } } } }, 'tool_call'),
+      raw({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } }, 'assistant'),
+      raw({ type: 'result', subtype: 'success', result: reply }, 'result'),
+      raw({ type: 'item.completed', item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] } }, 'item.completed'),
+    ] as never);
+
+    const service = MetaAgentService.getInstance();
+    const data = await (service as any).buildSessionResultData('child-cursor', '/ws', { ...PREFETCHED, provider: 'cursor-agent' });
+
+    expect(data.fullResponse).toBe(reply);
+    expect(data.lastResponse).toBe(reply);
+    const recent = data.recentMessages.map((m: { text: string }) => m.text);
+    expect(recent).not.toContain('Let');
+    expect(recent.filter((text: string) => text === reply)).toHaveLength(1);
   });
 });
 

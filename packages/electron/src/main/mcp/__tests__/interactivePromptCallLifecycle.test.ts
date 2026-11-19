@@ -14,6 +14,8 @@ import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { handleAskUserQuestion } from '../tools/askUserQuestionHandler';
 import { countLiveInteractivePrompts } from '../tools/interactivePromptLiveness';
 
+import { INTERACTIVE_PROMPT_RELEASE_REASON } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
+
 import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive';
 import { settleReasonFromResponse, shouldTerminalizePrompt } from '../tools/interactivePromptAbandonment';
 
@@ -155,7 +157,7 @@ describe('attachInteractivePromptCall', () => {
 // Real production handler, real protocol cancellation and real stream transport;
 // repositories, transcript writes and desktop IPC delivery are in-memory seams.
 describe('connected AskUserQuestion lifecycle', () => {
-  it.each(['answer', 'cancel', 'delete'] as const)('settles once on %s after progress and ignores late desktop/mobile answers', async reason => {
+  it.each(['answer', 'cancel', 'delete', 'release'] as const)('settles once on %s after progress and ignores late desktop/mobile answers', async reason => {
     vi.clearAllMocks();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const ipc = ipcMain as unknown as EventEmitter;
@@ -197,8 +199,8 @@ describe('connected AskUserQuestion lifecycle', () => {
       expect(settlements).toBe(0);
       if (reason === 'answer') {
         ipc.emit(`ask-user-question-response:${sessionId}:2`, null, { answers: { Choice: 'A' }, respondedBy: 'desktop' });
-      } else if (reason === 'cancel') {
-        expect((await transport.handleRequest(req({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2, reason: 'fixture cancellation' } }))).status).toBe(202);
+      } else if (reason === 'cancel' || reason === 'release') {
+        expect((await transport.handleRequest(req({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2, reason: reason === 'release' ? INTERACTIVE_PROMPT_RELEASE_REASON : 'fixture cancellation' } }))).status).toBe(202);
       } else {
         expect((await transport.handleRequest(req(undefined, 'DELETE'))).status).toBe(200);
       }
@@ -207,7 +209,7 @@ describe('connected AskUserQuestion lifecycle', () => {
       expect(countLiveInteractivePrompts(sessionId)).toBe(0);
       expect(ipc.listenerCount(`ask-user-question-response:${sessionId}:2`)).toBe(0);
       expect(ipc.listenerCount(`ask-user-question:${sessionId}`)).toBe(0);
-      expect(seams.pending.mock.calls.filter(args => args[0] === sessionId && args[1] === false)).toHaveLength(1);
+      expect(seams.pending.mock.calls.filter(args => args[0] === sessionId && args[1] === false)).toHaveLength(reason === 'release' ? 0 : 1);
       // Abandonment must retire the waiter without writing an answered widget.
       expect(seams.persistResult).toHaveBeenCalledTimes(reason === 'answer' ? 1 : 0);
       ipc.emit(`ask-user-question-response:${sessionId}:2`, null, { answers: { Choice: 'late' }, respondedBy: 'desktop' });

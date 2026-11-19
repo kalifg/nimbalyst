@@ -1,3 +1,5 @@
+import { hasReleasedInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
+
 /**
  * NIM-871: clear a stale persisted pending-prompt bit when a turn ends.
  *
@@ -10,11 +12,10 @@
  * this bit (`PGLiteSessionStore` -> `hasPendingInteractivePrompt`), so the
  * session stays stuck showing "awaiting user input" across every refresh.
  *
- * A terminal turn event means the turn is genuinely over. An interactive prompt
- * can only be legitimately open while the turn is blocked on the MCP call, never
- * after it ends, so any bit still set at terminal time is stale. Clearing it here
- * mirrors the renderer's unconditional terminal-event atom clear in
- * `sessionStateListeners` — this is the durable, mobile-reaching counterpart.
+ * A terminal turn event normally makes a remaining bit stale. A proxy-released
+ * question is an exception: it outlives the turn and remains answerable through
+ * the orphan-answer resume path. This is the durable counterpart to the
+ * renderer's terminal-event pending indicator cleanup.
  */
 
 const TERMINAL_SESSION_EVENT_TYPES = new Set([
@@ -80,7 +81,7 @@ export function selectStalePendingPromptSessions(params: {
   isSessionTracked: (sessionId: string) => boolean;
 }): string[] {
   const { sessionIds, hasLiveInteractivePrompt, isSessionTracked } = params;
-  return sessionIds.filter((id) => !hasLiveInteractivePrompt(id) && !isSessionTracked(id));
+  return sessionIds.filter((id) => !hasReleasedInteractivePrompt(id) && !hasLiveInteractivePrompt(id) && !isSessionTracked(id));
 }
 
 export interface PendingPromptTerminalClearDeps {
@@ -105,10 +106,10 @@ export async function clearStalePendingPromptOnTerminal(
   event: { type: string; sessionId: string },
   deps: PendingPromptTerminalClearDeps,
 ): Promise<boolean> {
-  if (!isTerminalSessionEvent(event.type) || !event.sessionId) return false;
+  if (!isTerminalSessionEvent(event.type) || !event.sessionId || hasReleasedInteractivePrompt(event.sessionId)) return false;
   try {
     const current = await deps.readHasPendingPrompt(event.sessionId);
-    if (current !== true) return false;
+    if (current !== true || hasReleasedInteractivePrompt(event.sessionId)) return false;
     await deps.clearPendingPrompt(event.sessionId);
     return true;
   } catch (err) {

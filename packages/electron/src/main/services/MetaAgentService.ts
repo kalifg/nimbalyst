@@ -41,7 +41,7 @@ import { inheritedOwnership, isParentNotificationSuppressed } from './extensionS
 import { childReportingMetadata, resolveChildReporting, type ChildReporting } from './childReporting';
 import { startExtensionSessionService } from './extensionSessions/extensionSessionsService';
 import { broadcastSessionCreated } from './session/broadcastSessionCreated';
-import { extractMessageText, extractUserPrompts } from './metaAgentMessageText';
+import { extractMessageText, extractUserPrompts, isTurnFinalReply } from './metaAgentMessageText';
 import type { NotificationOptions, NotificationResult } from './NotificationService';
 import type { MobilePushResult } from '@nimbalyst/runtime/sync/types';
 import { composeNotificationTitle } from '../../shared/notificationTitle';
@@ -1790,10 +1790,10 @@ export class MetaAgentService {
         break;
       }
     }
+    const turn = messages.slice(lastInputIndex + 1).filter((message) => message.direction === 'output');
+    const finalReplies = turn.filter((message) => isTurnFinalReply(message.content));
     const parts: string[] = [];
-    for (let index = lastInputIndex + 1; index < messages.length; index += 1) {
-      const message = messages[index];
-      if (message.direction !== 'output') continue;
+    for (const message of finalReplies.length > 0 ? finalReplies : turn) {
       const text = extractMessageText(message.content, message.metadata);
       if (text) parts.push(text);
     }
@@ -1823,10 +1823,17 @@ export class MetaAgentService {
       if (!text) {
         continue;
       }
-      collected.push({
-        direction: message.direction === 'input' ? 'input' : 'output',
+      const entry = {
+        direction: message.direction === 'input' ? 'input' as const : 'output' as const,
         text: text.length > maxPerMessage ? `${text.slice(0, maxPerMessage)}...` : text,
-      });
+      };
+      // Headless agents store their last raw record and then the turn-final
+      // reply row with the same text.
+      const newer = collected.at(-1);
+      if (newer && newer.direction === entry.direction && newer.text === entry.text) {
+        continue;
+      }
+      collected.push(entry);
     }
     return collected.reverse();
   }

@@ -50,3 +50,18 @@ export function countLiveInteractivePrompts(sessionKey: string): number {
 export function hasLiveInteractivePrompt(sessionKey: string): boolean {
   return countLiveInteractivePrompts(sessionKey) > 0;
 }
+
+// Released questions remain answerable after their provider turn finishes.
+const sessionsWithReleasedPrompt = new Set<string>();
+
+export function noteReleasedInteractivePrompt(sessionId: string): void {
+  if (sessionId) sessionsWithReleasedPrompt.add(sessionId);
+}
+
+export function hasReleasedInteractivePrompt(sessionId: string): boolean {
+  return sessionsWithReleasedPrompt.has(sessionId);
+}
+
+export function clearReleasedInteractivePrompt(sessionId: string): void {
+  sessionsWithReleasedPrompt.delete(sessionId);
+}

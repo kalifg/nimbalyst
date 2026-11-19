@@ -18,7 +18,7 @@ import { sessionFallbackMayCarryAnswer } from '../../../mcp/tools/interactivePro
 import { hasLiveInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
 import type { ExitPlanModeResponse } from '@nimbalyst/runtime/ai/exitPlanModeDeferral';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 
 /**
  * Durable interactive prompts: ExitPlanMode confirmations, AskUserQuestion, and
@@ -225,6 +225,13 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         answers: {},
         cancelled: true,
       });
+      try {
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) window.webContents.send('ai:askUserQuestionAnswered', { sessionId: resolvedSessionId, questionId });
+        }
+      } catch (error) {
+        logger.main.warn(`[AIService] Failed to notify cancelled question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
+      }
       return { success: true, staleCleared: true };
     }
 

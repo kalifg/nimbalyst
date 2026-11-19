@@ -13,6 +13,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { mapGrokRecord } from '../headless/GrokBuildRecordMapper';
 import { mapCursorRecord } from '../CursorAgentProtocol';
+import { cursorContextWindowFromDisplayName } from '../headless/CursorAgentRecordMapper';
 import { HeadlessAgentRawParser } from '../../transcript/parsers/HeadlessAgentRawParser';
 import type { ProtocolEvent, ToolResult } from '../ProtocolInterface';
 import type { ParseContext } from '../../transcript/parsers/IRawMessageParser';
@@ -132,10 +133,48 @@ describe('Cursor Agent stream-json mapping', () => {
     expect((shell?.toolResult?.result as ToolResult)?.exit_code).toBe(0);
   });
 
-  it('closes the turn with token counts and no context window', () => {
+  it('does not drop Cursor Task calls from the live stream', () => {
+    const mapped = mapCursorRecord({
+      type: 'tool_call',
+      subtype: 'started',
+      call_id: 'task-live',
+      tool_call: {
+        taskToolCall: {
+          args: { description: 'Inspect the parser', prompt: 'Find the missing mapping.', subagentType: 'explore' },
+        },
+      },
+    });
+    expect(mapped).toEqual([{
+      type: 'tool_call',
+      toolCall: {
+        id: 'task-live',
+        name: 'task',
+        arguments: { description: 'Inspect the parser', prompt: 'Find the missing mapping.', subagentType: 'explore' },
+      },
+    }]);
+  });
+
+  it('closes the turn with the latest prompt as the fill and no invented window', () => {
+    const raw = loadFixture('cursorAgentStreamJson.editTurn.ndjson')
+      .map((r) => r.usage as Record<string, number> | undefined)
+      .find(Boolean)!;
     const complete = events.find((e) => e.type === 'complete');
-    expect(complete?.usage?.input_tokens).toBeGreaterThan(0);
+    const prompt = raw.inputTokens + raw.cacheReadTokens + raw.cacheWriteTokens;
+    expect(complete?.usage?.input_tokens).toBe(prompt);
+    expect(complete?.contextFillTokens).toBe(prompt);
+    // The fixture's system model is "Auto", which states no size. The mapper
+    // never invents a window; the protocol stamps one only from a name that does.
     expect(complete?.contextWindow).toBeUndefined();
+  });
+
+  it('reads a context window only from a single explicit size in the model name', () => {
+    expect(cursorContextWindowFromDisplayName('Claude Opus 5.5 1M High')).toBe(1_000_000);
+    expect(cursorContextWindowFromDisplayName('Muse Spark 1.3 1M')).toBe(1_000_000);
+    expect(cursorContextWindowFromDisplayName('Some Model 200k')).toBe(200_000);
+    expect(cursorContextWindowFromDisplayName('Auto')).toBeUndefined();
+    expect(cursorContextWindowFromDisplayName('Composer 2.5')).toBeUndefined();
+    expect(cursorContextWindowFromDisplayName('Claude Sonnet 5.5 Medium')).toBeUndefined();
+    expect(cursorContextWindowFromDisplayName('200k or 1M')).toBeUndefined();
   });
 
   it('counts cache reads as consumed input', () => {
@@ -178,6 +217,63 @@ describe('HeadlessAgentRawParser transcript projection', () => {
     expect(events.some(
       (e) => e.type === 'tool_call_completed' && e.providerToolCallId === started.providerToolCallId,
     )).toBe(true);
+  });
+
+  it('projects Cursor Task calls as subagents instead of generic tools', async () => {
+    const parser = new HeadlessAgentRawParser('cursor-agent');
+    const started = await parser.parseMessage(
+      outputRow({
+        type: 'tool_call',
+        subtype: 'started',
+        call_id: 'task-1',
+        tool_call: {
+          taskToolCall: {
+            args: {
+              description: 'Inspect the parser',
+              prompt: 'Find where Cursor task calls are rendered.',
+              subagentType: 'explore',
+              model: 'grok-4.7',
+            },
+          },
+        },
+      }),
+      context,
+    );
+    expect(started).toEqual([{
+      type: 'subagent_started',
+      subagentId: 'task-1',
+      agentType: 'explore',
+      prompt: 'Find where Cursor task calls are rendered.',
+      model: 'grok-4.7',
+      isBackground: false,
+      createdAt: undefined,
+    }]);
+
+    const completed = await parser.parseMessage(
+      outputRow({
+        type: 'tool_call',
+        subtype: 'completed',
+        call_id: 'task-1',
+        tool_call: {
+          taskToolCall: {
+            args: { subagentType: 'explore', model: 'grok-4.7' },
+            result: {
+              result: {
+                success: { agentId: 'agent-1', resultSuffix: 'Found the missing Task mapping.' },
+              },
+            },
+          },
+        },
+      }),
+      context,
+    );
+    expect(completed).toEqual([{
+      type: 'subagent_completed',
+      subagentId: 'task-1',
+      status: 'completed',
+      resultSummary: 'Found the missing Task mapping.',
+      model: 'grok-4.7',
+    }]);
   });
 
   it('drops per-token deltas and renders the turn-final assistant message', async () => {
