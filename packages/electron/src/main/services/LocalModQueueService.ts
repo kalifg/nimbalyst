@@ -76,7 +76,7 @@ interface Options {
   repairSessions?: {
     exists: (id: string) => Promise<boolean>;
     create: (id: string, draft: ModRepairDraft) => Promise<void>;
-    open: (id: string, workspacePath: string) => Promise<void>;
+    open: (id: string) => Promise<void>;
   };
 }
 
@@ -771,7 +771,7 @@ export class LocalModQueueService {
     repair.created = true;
     await writeJson(this.requestPath(), request);
     this.state.repairSessionId = repair.sessionId;
-    await sessions.open(repair.sessionId, repair.draft.workspacePath);
+    await sessions.open(repair.sessionId);
     return {
       sessionId: repair.sessionId,
       workspacePath: repair.draft.workspacePath,

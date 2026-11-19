@@ -14,7 +14,6 @@
  */
 
 import { store } from '@nimbalyst/runtime/store';
-import { initLocalModRepairListeners } from './localModRepairListeners';
 import {
   agentInsertPlanReferenceRequestAtom,
   closeActiveTabRequestAtom,
@@ -71,7 +70,6 @@ export function initAppCommandListeners(): () => void {
   initialized = true;
 
   const cleanups: Array<() => void> = [];
-  cleanups.push(initLocalModRepairListeners());
 
   const u1 = window.electronAPI?.on?.('file-new-mockup', () => {
     store.set(newMockupRequestAtom, (v) => v + 1);
