@@ -12,7 +12,15 @@ import {
   setPrModeLayoutAtom,
 } from '../../../store/atoms/pullRequests';
 import { windowModeAtom } from '../../../store/atoms/windowMode';
+import { sessionStoreAtom } from '../../../store/atoms/sessions';
 import { PullRequestMode } from '../PullRequestMode';
+import { PromptTemplateSourceNote } from '../../UnifiedAI/PromptTemplateSourceNote';
+import { buildDefaultReviewDraft, buildPrReviewPromptValues } from '../prFormat';
+import { resolvePromptTemplate } from '../../../../main/services/promptTemplates/PromptTemplateService';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 
 const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
@@ -29,10 +37,22 @@ const mocks = vi.hoisted(() => ({
     number,
     { items: unknown[]; primary: unknown; sessions: Array<{ id: string }> }
   >(),
+  globalPrompt: null as { mode: 'replace' | 'prepend' | 'append'; text: string } | null,
 }));
 
 vi.mock('@nimbalyst/runtime', () => ({
   MaterialSymbol: ({ icon }: { icon: string }) => <span>{icon}</span>,
+}));
+
+vi.mock('../../../../main/utils/store', () => ({
+  getGlobalPromptTemplate: () => mocks.globalPrompt,
+  getProjectPromptTemplate: () => null,
+  setGlobalPromptTemplate: vi.fn(),
+  saveProjectPromptTemplate: vi.fn(),
+}));
+
+vi.mock('../../../../main/utils/logger', () => ({
+  logger: { main: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } },
 }));
 
 vi.mock('../../../store/actions/sessionHistoryActions', () => ({
@@ -262,6 +282,59 @@ describe('PullRequestMode review session action', () => {
     expect(mocks.findReviewSessions).toHaveBeenCalledOnce();
     expect(mocks.findReviewSessions).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408);
     expect(mocks.createSession).not.toHaveBeenCalled();
+  });
+
+  it('starts the review with the configured prompt and shows where it came from', async () => {
+    const workspacePath = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-prompt-')));
+    try {
+      fs.mkdirSync(path.join(workspacePath, '.nimbalyst', 'prompts'), { recursive: true });
+      fs.writeFileSync(
+        path.join(workspacePath, '.nimbalyst', 'prompts', 'pr-review.md'),
+        '---\nmode: prepend\n---\nTeam review of {{url}} ({{headBranch}} -> {{baseBranch}} at {{headSha}}) by {{author}}: {{title}}\n',
+      );
+      mocks.globalPrompt = { mode: 'append', text: 'Publish the summary to GNS.' };
+      invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+        if (channel === 'prompt-templates:resolve') {
+          const [id, ws, values] = args as ['pr-review', string, Record<string, string>];
+          return { success: true, data: await resolvePromptTemplate(id, ws, values) };
+        }
+        if (channel === 'workspace:get-state') {
+          return { prModeLayout: { selectedItemId: 'pr-1408', chatCollapsed: true } };
+        }
+        return { success: true };
+      });
+      await initPrModeLayout(workspacePath);
+      store.set(prRemoteAtom, { workspacePath, remote: 'nimbalyst/nimbalyst', host: 'github.com' });
+
+      render(
+        <JotaiProvider store={store}>
+          <PullRequestMode workspacePath={workspacePath} workspaceName="workspace" isActive />
+        </JotaiProvider>,
+      );
+      fireEvent.click(screen.getByTestId('start-review'));
+
+      await waitFor(() => expect(mocks.createSession).toHaveBeenCalledOnce());
+      const [{ initialDraft, metadata }] = mocks.createSession.mock.calls[0];
+      const builtin = buildDefaultReviewDraft(buildPrReviewPromptValues('nimbalyst/nimbalyst', pr));
+      expect(initialDraft).toBe(
+        'Team review of https://github.com/nimbalyst/nimbalyst/pull/1408 (feature/pr-chat -> main at abc123) by octocat: Add PR chat context' +
+          `\n\n${builtin}\n\nPublish the summary to GNS.`,
+      );
+
+      store.set(sessionStoreAtom('session-review'), { id: 'session-review', metadata } as unknown as SessionData);
+      render(
+        <JotaiProvider store={store}>
+          <PromptTemplateSourceNote sessionId="session-review" />
+        </JotaiProvider>,
+      );
+      expect(screen.getByTestId('prompt-template-source-note').textContent).toContain(
+        'Review prompt: project (shared) + global + built-in',
+      );
+    } finally {
+      mocks.globalPrompt = null;
+      store.set(sessionStoreAtom('session-review'), null);
+      fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
   });
 
   it('opens an already-linked session in the chat pane without leaving PR mode', async () => {
