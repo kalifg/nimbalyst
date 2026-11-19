@@ -6,19 +6,13 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertGitSandbox, gitSandboxEnv, FIXTURE_AUTHOR } from '../testSupport/gitTestSandbox';
 
-const state = vi.hoisted(() => ({
-  session: null as any,
-  worktree: null as any,
-  attached: [] as string[],
-}));
+const state = vi.hoisted(() => ({ session: null as any, worktree: null as any, attached: [] as string[] }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => state.session } }));
 vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: () => ({ get: async () => state.worktree }) }));
 vi.mock('../../utils/store', () => ({
   getWorkspaceRoots: (root: string) => [root, ...(root === state.session?.workspacePath ? state.attached : [])],
   getAttachedFolders: () => state.attached,
-  findEnclosingWorkspaceRootGroups: () => [],
-  getGlobalDefaultDirectories: () => [],
 }));
 
 import { resolveGitCommitProposalTarget, revalidateProposalWorktree } from '../gitCommitProposalTarget';
@@ -94,30 +88,6 @@ it('accepts a registered sibling worktree as an explicit target and commits only
   expect(git(main, ['rev-parse', 'HEAD'])).toBe(before);
 });
 
-it('labels an absolute path in a sibling worktree as that worktree, with no root configuration', async () => {
-  const { main, sibling } = realRepos();
-  expect(await resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')])).toEqual({
-    workspacePath: sibling,
-    repoPath: sibling,
-    files: [join(sibling, 'shared.txt')],
-    worktree: { path: sibling, branch: 'feature' },
-  });
-});
-
-it('commits an absolute path in an unrelated repository into that repository only', async () => {
-  const { env, git, main, other } = realRepos();
-  writeFileSync(join(other, 'shared.txt'), 'other edit\n');
-  const mainBefore = git(main, ['rev-parse', 'HEAD']);
-  const target = await resolveGitCommitProposalTarget('session', main, [join(other, 'shared.txt')]);
-  expect(target).toEqual({ workspacePath: main, repoPath: other, files: [join(other, 'shared.txt')] });
-  const result = await executeGitCommitAcrossRepos(target.workspacePath, 'commit other', target.files, {
-    repoPath: target.repoPath, env: env as Record<string, string>,
-  });
-  expect(result.success).toBe(true);
-  expect(git(other, ['show', 'HEAD:shared.txt'])).toBe('other edit');
-  expect(git(main, ['rev-parse', 'HEAD'])).toBe(mainBefore);
-});
-
 // Review repro: move the worktree without git, then `git init` an unrelated repo at the old path.
 // The stale registration still lists the path; only the repo's real identity tells them apart.
 it('refuses an unrelated repository sitting at a stale worktree registration, at proposal time and before execution', async () => {
@@ -143,19 +113,43 @@ it('treats the session checkout itself as an ordinary target', async () => {
   });
 });
 
-it('refuses a workingDirectory that is another repository or a plain folder, and files outside the named worktree', async () => {
+// #1968: a session opened on a subfolder that names its own checkout root is
+// not "another worktree", so it must not lose auto-approval. The record keeps
+// the session checkout (what execution re-checks) and commits in the root.
+it('treats its own checkout root as the same checkout when the session workspace is a subfolder', async () => {
+  const { env, git, main, sibling } = realRepos();
+  const sub = join(main, 'packages', 'app');
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(sub, 'inner.txt'), 'inner\n');
+  writeFileSync(join(main, 'shared.txt'), 'root edit\n');
+  state.session = { workspacePath: sub };
+
+  const target = await resolveGitCommitProposalTarget('session', sub, ['packages/app/inner.txt', 'shared.txt'], main);
+  expect(target).toEqual({
+    workspacePath: sub, repoPath: main, files: [join(sub, 'inner.txt'), join(main, 'shared.txt')],
+  });
+  const result = await executeGitCommitAcrossRepos(target.workspacePath, 'commit from subfolder', target.files, {
+    repoPath: target.repoPath, env: env as Record<string, string>,
+  });
+  expect(result.success).toBe(true);
+  expect(git(main, ['show', '--name-only', '--format=', 'HEAD']).split('\n').sort()).toEqual(['packages/app/inner.txt', 'shared.txt']);
+
+  // A real sibling named from the subfolder session still needs manual approval.
+  expect((await resolveGitCommitProposalTarget('session', sub, ['shared.txt'], sibling)).worktree).toEqual({ path: sibling, branch: 'feature' });
+});
+
+it('refuses other repositories, plain folders and files outside the named worktree, saying what to do', async () => {
   const { main, sibling, other } = realRepos();
   await expect(resolveGitCommitProposalTarget('session', main, [join(other, 'shared.txt')], other)).rejects.toThrow(/not a registered git worktree.*git worktree list/);
   await expect(resolveGitCommitProposalTarget('session', main, ['x.txt'], scratch)).rejects.toThrow('not a registered git worktree');
   await expect(resolveGitCommitProposalTarget('session', main, [join(main, 'shared.txt')], sibling)).rejects.toThrow(`outside the worktree ${sibling}`);
+  await expect(resolveGitCommitProposalTarget('session', main, [join(sibling, 'shared.txt')])).rejects.toThrow('workingDirectory');
 });
 
-it('rejects files in no git repository and proposals spanning two repositories', async () => {
-  const { main, other } = realRepos();
-  const loose = join(scratch, 'loose.txt');
-  writeFileSync(loose, 'loose\n');
-  await expect(resolveGitCommitProposalTarget('session', main, [loose])).rejects.toThrow('not inside any git repository');
-  await expect(resolveGitCommitProposalTarget('session', main, ['shared.txt', join(other, 'shared.txt')])).rejects.toThrow('repositories');
+it('rejects every outside path before accepting even a partially valid proposal', async () => {
+  for (const files of [[join(parent, 'shared.txt')], ['shared.txt', join(parent, 'shared.txt')]]) {
+    await expect(resolveGitCommitProposalTarget('session', parent, files)).rejects.toThrow('outside');
+  }
 });
 
 it('fails closed for missing sessions and incomplete or changed native bindings', async () => {

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   ipcOn: vi.fn(),
   outcome: vi.fn(async (_opts: any): Promise<any> => ({ kind: 'not-committed' })),
   cancel: vi.fn(async (_s: string, _p: string) => true),
+  processNewMessages: vi.fn(async (_s: string, _p: string) => {}),
 }));
 vi.mock('electron', () => ({ BrowserWindow: { fromId: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }) }, ipcMain: { on: mocks.ipcOn, removeListener: vi.fn() } }));
 vi.mock('../../utils/privateSettingsStore', () => ({ default: class { get() { return mocks.auto; } } }));
@@ -27,7 +28,10 @@ vi.mock('../../services/ai/CommitProposalExecution', () => ({
 vi.mock('../tools/promptResponsePoll', () => ({ findGitCommitProposalResponse: async () => null, findToolPermissionResponse: async () => null }));
 vi.mock('../../services/CommitTrackerLinker', () => ({ commitTrackerLinker: { linkBySession: async () => ({ closedItemIds: [] }) } }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: { create: mocks.create } }));
-vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ title: 'Session' }) } }));
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ title: 'Session', provider: 'claude-code' }) } }));
+vi.mock('@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository', () => ({
+  TranscriptMigrationRepository: { hasService: () => true, getService: () => ({ processNewMessages: mocks.processNewMessages }) },
+}));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: async () => ({ rows: [] }) } }));
 vi.mock('../mcpWorkspaceResolver', () => ({ findWindowIdForWorkspacePath: async () => 1 }));
 vi.mock('../tools/codexToolCallResolver', () => ({ resolveToolUseIdFromMcpRequest: async () => 'tool-1' }));
@@ -73,7 +77,7 @@ it('uses the resolved checkout for auto-commit, durable proposals, and voice eve
   expect(mocks.commit).toHaveBeenCalledWith('/worktree', 'test', ['/worktree/shared.txt'], expect.objectContaining({ repoPath: '/worktree' }));
   const proposals = mocks.create.mock.calls.map(([row]) => JSON.parse(row.content));
   expect(proposals.find(row => row.type === 'git_commit_proposal')).toMatchObject({ workspacePath: '/worktree', repoPath: '/worktree', filesToStage: ['/worktree/shared.txt'], commitTargetVersion: 2 });
-  expect(proposals.find(row => row.type === 'nimbalyst_tool_use').input).toMatchObject({ repoPath: '/worktree', filesToStage: ['/worktree/shared.txt'], autoApproved: true });
+  expect(proposals.find(row => row.type === 'nimbalyst_tool_use').input).toMatchObject({ repoPath: '/worktree', filesToStage: ['/worktree/shared.txt'] });
   expect(mocks.send).toHaveBeenCalledWith('ai:gitCommitProposal', expect.objectContaining({ workspacePath: '/worktree', filesToStage: ['/worktree/shared.txt'] }));
 });
 
@@ -189,7 +193,22 @@ it('still settles both paths and releases the in-flight mark when the outcome lo
   expect(isCommitProposalInFlight('session')).toBe(false);
 });
 
-it('asks for manual approval of a sibling worktree target when auto-commit is off', async () => {
+// #1968: auto-commit applies to a validated sibling worktree target too.
+it('auto-commits into a sibling worktree target when auto-commit is on', async () => {
+  mocks.target.mockResolvedValue({
+    workspacePath: '/sibling', repoPath: '/sibling', files: ['/sibling/shared.txt'],
+    worktree: { path: '/sibling', branch: 'feature' },
+  });
+  mocks.commit.mockResolvedValue({ success: true, commitHash: 'abc1234' });
+  const result = await handleGitCommitProposal({ workingDirectory: '/sibling', filesToStage: ['shared.txt'], commitMessage: 'fix: x' }, 'session', '/parent', {});
+  expect(text(result)).toContain('abc1234');
+  expect(mocks.ipcOn).not.toHaveBeenCalled();
+  expect(mocks.commit).toHaveBeenCalledWith('/sibling', 'fix: x', ['/sibling/shared.txt'], expect.objectContaining({ repoPath: '/sibling' }));
+  expect(proposalRow()).toMatchObject({ autoApproved: true, targetWorktree: { path: '/sibling', branch: 'feature' } });
+});
+
+// #1756: with auto-commit off, the sibling target still waits in the widget.
+it('waits for manual approval for a sibling worktree target when auto-commit is off', async () => {
   mocks.auto = false;
   mocks.target.mockResolvedValue({
     workspacePath: '/sibling', repoPath: '/sibling', files: ['/sibling/shared.txt'],
@@ -201,45 +220,63 @@ it('asks for manual approval of a sibling worktree target when auto-commit is of
   expect(proposalRow()).toMatchObject({ autoApproved: false, targetWorktree: { path: '/sibling', branch: 'feature' } });
   const toolUse = mocks.create.mock.calls.map(([row]) => JSON.parse(row.content)).find(row => row.type === 'nimbalyst_tool_use');
   expect(toolUse.input.targetWorktree).toEqual({ path: '/sibling', branch: 'feature' });
+  // #1890: the widget renders from the host's decision, and the transcript
+  // picks up these rows while the agent is still blocked on this call.
   expect(toolUse.input.autoApproved).toBe(false);
+  expect(mocks.processNewMessages).toHaveBeenCalledWith('session', 'claude-code');
+  expect(mocks.processNewMessages.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.create.mock.invocationCallOrder.at(-1)!);
+  expect(mocks.send).toHaveBeenCalledWith('ai:gitCommitProposal', expect.objectContaining({ autoApproved: false }));
   await answerWidget({ action: 'cancelled' });
   await pending;
 });
 
-it('auto-commits into a registered sibling worktree when auto-commit is on, with no trusted-root configuration', async () => {
-  mocks.commit.mockResolvedValue({ success: true, commitHash: 'abc9999' });
+// #1968: a file another session also edited no longer pauses auto-commit.
+it('auto-commits an expanded directory that includes a file flagged as another session\'s', async () => {
   mocks.target.mockResolvedValue({
-    workspacePath: '/src/nimbalyst-worktrees/mod-queue-dialog',
-    repoPath: '/src/nimbalyst-worktrees/mod-queue-dialog',
-    files: ['/src/nimbalyst-worktrees/mod-queue-dialog/shared.txt'],
-    worktree: { path: '/src/nimbalyst-worktrees/mod-queue-dialog', branch: 'mod-queue-dialog' },
+    workspacePath: '/worktree', repoPath: '/worktree',
+    files: ['/worktree/design/a.txt', '/worktree/design/b.txt'],
+    fileDetails: [
+      { path: '/worktree/design/a.txt', status: 'added', fromDirectory: 'design/' },
+      { path: '/worktree/design/b.txt', status: 'modified', fromDirectory: 'design/', otherSession: { ownership: 'other-session', sessionId: 'other' } },
+    ],
+    expansion: { requestedPaths: ['/worktree/design'], excludePaths: [], expandedFrom: { 'design/': 2 }, unmatchedExcludes: [] },
   });
+  mocks.commit.mockResolvedValue({ success: true, commitHash: 'abc1234' });
+  const result = await handleGitCommitProposal({ filesToStage: ['design'], commitMessage: 'test' }, 'session', '/parent', {});
+  expect(text(result)).toContain('abc1234');
+  expect(mocks.ipcOn).not.toHaveBeenCalled();
+  expect(mocks.commit).toHaveBeenCalledWith('/worktree', 'test', ['/worktree/design/a.txt', '/worktree/design/b.txt'], expect.anything());
+  expect(proposalRow().autoApproved).toBe(true);
+  expect(proposalRow().manualReviewReason).toBeUndefined();
+});
 
-  const result = await handleGitCommitProposal(
-    {
-      workingDirectory: '/src/nimbalyst-worktrees/mod-queue-dialog',
-      filesToStage: ['shared.txt'],
-      commitMessage: 'feat: mod queue dialog',
-    },
-    'session',
-    '/src/nimbalyst',
-    {},
-  );
-
-  expect(result.isError).toBe(false);
-  expect(text(result)).toContain('Auto-committed 1 file(s).');
-  expect(text(result)).toContain('abc9999');
-  expect(mocks.commit).toHaveBeenCalledWith(
-    '/src/nimbalyst-worktrees/mod-queue-dialog',
-    'feat: mod queue dialog',
-    ['/src/nimbalyst-worktrees/mod-queue-dialog/shared.txt'],
-    expect.objectContaining({ repoPath: '/src/nimbalyst-worktrees/mod-queue-dialog' }),
-  );
+it('#1955: a flagged file under an expanded directory is stored for the manual widget', async () => {
+  mocks.auto = false;
+  mocks.target.mockResolvedValue({
+    workspacePath: '/worktree', repoPath: '/worktree',
+    files: ['/worktree/design/a.txt', '/worktree/design/b.txt', '/worktree/notes.md'],
+    fileDetails: [
+      { path: '/worktree/design/a.txt', status: 'added', fromDirectory: 'design/' },
+      { path: '/worktree/design/b.txt', status: 'deleted', fromDirectory: 'design/', otherSession: { ownership: 'other-session', sessionId: 'other', sessionTitle: 'Other work' } },
+      { path: '/worktree/notes.md' },
+    ],
+    expansion: { requestedPaths: ['/worktree/design', '/worktree/notes.md'], excludePaths: ['design/x'], expandedFrom: { 'design/': 2 }, unmatchedExcludes: ['design/x'] },
+  });
+  const pending = handleGitCommitProposal({ filesToStage: ['design', { path: 'notes.md', status: 'modified' }], excludePaths: ['design/x'], commitMessage: 'test', reasoning: 'r' }, 'session', '/parent', {});
+  await vi.waitFor(() => expect(proposalRow()).toBeDefined());
+  expect(mocks.target).toHaveBeenCalledWith('session', '/parent', ['design', 'notes.md'], undefined, { excludePaths: ['design/x'] });
+  expect(mocks.commit).not.toHaveBeenCalled();
   expect(proposalRow()).toMatchObject({
-    autoApproved: true,
-    targetWorktree: { path: '/src/nimbalyst-worktrees/mod-queue-dialog', branch: 'mod-queue-dialog' },
+    autoApproved: false,
+    filesToStage: [
+      { path: '/worktree/design/a.txt', status: 'added', fromDirectory: 'design/' },
+      { path: '/worktree/design/b.txt', status: 'deleted', fromDirectory: 'design/', otherSession: { sessionId: 'other', sessionTitle: 'Other work' } },
+      { path: '/worktree/notes.md', status: 'modified' },
+    ],
+    requestedPaths: ['/worktree/design', '/worktree/notes.md'],
+    excludePaths: ['design/x'],
+    expandedFrom: { 'design/': 2 },
   });
-  const toolUse = mocks.create.mock.calls.map(([row]) => JSON.parse(row.content)).find(row => row.type === 'nimbalyst_tool_use');
-  expect(toolUse.input.autoApproved).toBe(true);
-  expect(mocks.send).toHaveBeenCalledWith('ai:gitCommitProposal', expect.objectContaining({ autoApproved: true }));
+  await answerWidget({ action: 'committed', commitHash: 'abc', filesCommitted: ['/worktree/design/a.txt'] });
+  expect(text(await pending)).toContain('excludePaths matched nothing: design/x.');
 });
