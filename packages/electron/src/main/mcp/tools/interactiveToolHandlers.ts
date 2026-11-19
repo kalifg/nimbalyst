@@ -108,7 +108,8 @@ export function getInteractiveToolSchemas(sessionId: string | undefined) {
                 },
                 question: {
                   type: "string",
-                  description: "The question to show the user",
+                  description:
+                    "The question to show the user. Supports markdown links, including nimbalyst://NIM-123 tracker chips",
                 },
                 options: {
                   type: "array",
@@ -122,7 +123,8 @@ export function getInteractiveToolSchemas(sessionId: string | undefined) {
                       },
                       description: {
                         type: "string",
-                        description: "Short sentence describing this option",
+                        description:
+                          "Short sentence describing this option. Supports markdown links",
                       },
                     },
                     required: ["label", "description"],
