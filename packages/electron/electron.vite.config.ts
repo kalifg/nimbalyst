@@ -361,6 +361,7 @@ const config = {
           )
         },
         external: [
+          'original-fs', // Electron builtin (unpatched fs); not in Node's builtinModules
           '@anthropic-ai/claude-agent-sdk', // Exclude from bundle - loaded dynamically at runtime
           '@openai/codex-sdk', // Exclude from bundle - SDK resolves a vendored codex binary relative to its own package path
           '@opencode-ai/sdk', // Exclude from bundle - loaded dynamically at runtime via @opencode-ai/sdk/client

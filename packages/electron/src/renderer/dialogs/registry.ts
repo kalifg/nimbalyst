@@ -23,6 +23,7 @@ export const DIALOG_IDS = {
 
   // Settings group
   API_KEY: 'api-key',
+  LOCAL_MOD_QUEUE: 'local-mod-queue',
 
   // Alert group
   CONFIRM: 'confirm-dialog',
