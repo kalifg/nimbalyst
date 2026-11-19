@@ -40,6 +40,7 @@ interface BlitzGroupProps {
   onMultiSelect?: (e: React.MouseEvent) => void;
   worktrees: BlitzWorktreeEntry[];
   activeSessionId: string | null;
+  selectedSessionIds?: ReadonlySet<string>;
   onSessionSelect: (sessionId: string, e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
   worktreeCache: Map<string, WorktreeWithStatus>;
   collapsedGroups: string[];
@@ -131,6 +132,7 @@ const BlitzSessionRow: React.FC<{
   sessionTitle: string;
   hasSessionTitle: boolean;
   isActive: boolean;
+  isSelected?: boolean;
   isRenaming: boolean;
   isAnalysis?: boolean;
   renameInputRef: React.RefObject<HTMLInputElement | null>;
@@ -140,10 +142,10 @@ const BlitzSessionRow: React.FC<{
   onRenameBlur: () => void;
   onSelect: (e: Pick<React.MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey'>) => void;
   onContextMenu: (e: React.MouseEvent) => void;
-}> = memo(({ session, sessionTitle, isActive, isRenaming, isAnalysis, renameInputRef, renameValue, onRenameChange, onRenameKeyDown, onRenameBlur, onSelect, onContextMenu }) => (
+}> = memo(({ session, sessionTitle, isActive, isSelected, isRenaming, isAnalysis, renameInputRef, renameValue, onRenameChange, onRenameKeyDown, onRenameBlur, onSelect, onContextMenu }) => (
   <div
-    className={`blitz-session-item flex items-center gap-2 py-1.5 px-3 mr-2 mb-0.5 cursor-pointer rounded transition-colors duration-150 select-none ${
-      isActive ? 'bg-[var(--nim-bg-selected)]' : 'hover:bg-[var(--nim-bg-hover)]'
+    className={`blitz-session-item ${isSelected ? 'selected' : ''} flex items-center gap-2 py-1.5 px-3 mr-2 mb-0.5 cursor-pointer rounded transition-colors duration-150 select-none ${
+      isActive || isSelected ? 'bg-[var(--nim-bg-selected)]' : 'hover:bg-[var(--nim-bg-hover)]'
     } focus:outline-2 focus:outline-[var(--nim-border-focus)] focus:outline-offset-[-2px]`}
     onClick={onSelect}
     onContextMenu={onContextMenu}
@@ -205,6 +207,7 @@ export const BlitzGroup: React.FC<BlitzGroupProps> = memo(({
   onMultiSelect,
   worktrees,
   activeSessionId,
+  selectedSessionIds,
   onSessionSelect,
   worktreeCache,
   collapsedGroups,
@@ -582,6 +585,7 @@ export const BlitzGroup: React.FC<BlitzGroupProps> = memo(({
                   sessionTitle={sessionTitle}
                   hasSessionTitle={hasSessionTitle}
                   isActive={sessionIsActive}
+                  isSelected={selectedSessionIds?.has(session.id)}
                   isAnalysis={isAnalysisEntry}
                   isRenaming={isRenamingThis}
                   renameInputRef={worktreeRenameInputRef}
@@ -665,6 +669,7 @@ export const BlitzGroup: React.FC<BlitzGroupProps> = memo(({
                           sessionTitle={sessionTitle}
                           hasSessionTitle={hasSessionTitle}
                           isActive={sessionIsActive}
+                          isSelected={selectedSessionIds?.has(session.id)}
                           isRenaming={isRenamingThis}
                           renameInputRef={worktreeRenameInputRef}
                           renameValue={renameItemValue}
