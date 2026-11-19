@@ -332,6 +332,36 @@ async function sendPrompt(scope: ExtensionSessionScope, sessionId: string, promp
   return enqueue(sessionId, session.worktreePath || session.workspacePath || scope.workspacePath, prompt.trim());
 }
 
+const MAX_WORKSPACE_PROMPT_CHARS = 20_000;
+
+/**
+ * `ctx.services.sessions.sendPromptToWorkspaceSession`: queue a prompt on any
+ * session in the module's workspace, owned or not. Not reachable through
+ * `dispatchExtensionSessionsOp`: the host gates it behind its own permission
+ * (`ai-session-prompt`) on a separate broker method. Same queue, trigger, and
+ * provenance as an owned `sendPrompt`; the queue records no extension id.
+ */
+export async function sendPromptToWorkspaceSession(
+  scope: ExtensionSessionScope,
+  sessionId: unknown,
+  prompt: unknown
+): Promise<{ queuedPromptId: string }> {
+  const args = { sessionId, prompt } as Args;
+  const id = requireString(args, 'sessionId');
+  const text = requireString(args, 'prompt').trim();
+  if (text.length > MAX_WORKSPACE_PROMPT_CHARS) {
+    throw new Error(`prompt is too long (${text.length} characters; the limit is ${MAX_WORKSPACE_PROMPT_CHARS})`);
+  }
+  const session = await AISessionsRepository.get(id);
+  if (!session) throw new Error(`Session ${id} does not exist`);
+  if (!sameWorkspaceIdentity(session.workspacePath, scope.workspacePath)) {
+    throw new Error(`Session ${id} is not in this workspace`);
+  }
+  if (session.isArchived) throw new Error(`Session ${id} is archived`);
+  if (session.sessionType === 'workstream') throw new Error(`${id} is a workstream container`);
+  return enqueue(id, session.worktreePath || session.workspacePath || scope.workspacePath, text);
+}
+
 async function getStatus(scope: ExtensionSessionScope, sessionId: string): Promise<OwnedSessionStatusResult> {
   const { session } = await requireOwned(scope, sessionId);
   const { rows } = await database.query<{ status: string | null; last_activity: unknown; updated_at: unknown; queued: string }>(

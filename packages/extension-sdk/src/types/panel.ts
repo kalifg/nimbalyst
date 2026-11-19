@@ -515,6 +515,20 @@ export interface PanelSessionTranscriptProps {
 }
 
 /**
+ * Props for {@link PanelHostComponents.FileViewer}.
+ */
+export interface PanelFileViewerProps {
+  /**
+   * Markdown file to show, absolute or relative to the workspace root. Must
+   * lie inside the workspace. Changing it loads the new file.
+   */
+  path: string;
+
+  /** Extra class names for the wrapper element (it fills its parent by default). */
+  className?: string;
+}
+
+/**
  * Components the host renders on behalf of a panel.
  *
  * @example
@@ -530,6 +544,15 @@ export interface PanelHostComponents {
    * editor through the same path as {@link PanelHost.openFile}.
    */
   SessionTranscript: ComponentType<PanelSessionTranscriptProps>;
+
+  /**
+   * The editor the agent panel opens for a markdown file, mounted inside the
+   * panel's own layout (for example a side pane) so showing a file does not
+   * leave the panel. It is the live editor, so edits save to the file.
+   * Optional because older hosts do not provide it; fall back to
+   * {@link PanelHost.openFile}.
+   */
+  FileViewer?: ComponentType<PanelFileViewerProps>;
 }
 
 /**

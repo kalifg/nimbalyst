@@ -242,6 +242,9 @@ class FakeSessions implements HostSessions {
     this.sent.push({ sessionId, prompt });
     return { queuedPromptId: `q${this.sent.length}` };
   }
+  async sendPromptToWorkspaceSession(): Promise<{ queuedPromptId: string }> {
+    throw new Error('crew has no ai-session-prompt permission');
+  }
   async getStatus(sessionId: string) {
     const s = this.sessions.get(sessionId)!;
     return {
