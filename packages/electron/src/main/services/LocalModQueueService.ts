@@ -17,6 +17,7 @@ import {
   validateBundle,
   verifyManifest,
   run,
+  setModMembership,
   type BundleFs,
 } from "../../../../../scripts/local-mods/core.mjs";
 import type {
@@ -31,6 +32,17 @@ import type {
 const ACTIVITY_UNAVAILABLE = "Activity or queue information is unavailable";
 import { acquireLocalModHandoff } from "./localModHandoff";
 import { readLocalModLog } from "./localModDiagnostics";
+
+/** Registry edits would invalidate these requests mid-flight; the dialog locks the same phases. */
+const MEMBERSHIP_LOCKED: ModQueueState["phase"][] = [
+  "rebuilding",
+  "validating",
+  "ready",
+  "preparing",
+  "waiting",
+  "installing",
+  "restarting",
+];
 
 export interface LocalModRequest {
   id: string;
@@ -234,6 +246,23 @@ export class LocalModQueueService {
       );
     if (this.commandBusy || this.preparingInstall || this.repairFlight)
       throw new Error("Another update action is in progress.");
+    if (input.action === "remove" || input.action === "restore") {
+      if (MEMBERSHIP_LOCKED.includes(this.state.phase))
+        throw new Error(
+          "An update is in progress. Cancel it before changing which mods are built."
+        );
+      this.commandBusy = true;
+      try {
+        await setModMembership(
+          this.options.manifest,
+          input.branch,
+          input.action === "restore"
+        );
+        return await this.refresh();
+      } finally {
+        this.commandBusy = false;
+      }
+    }
     this.commandBusy = true;
     try {
       if (input.action === "refresh") {

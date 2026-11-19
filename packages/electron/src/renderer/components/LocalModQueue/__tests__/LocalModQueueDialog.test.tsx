@@ -142,6 +142,8 @@ function bridge(phase: ModQueueState["phase"] = "review") {
       installedBase: "d".repeat(40),
       installed: [old],
       available: [updated, fresh],
+      removals: [],
+      uninstalled: [],
     },
   };
   const localModsCommand = vi.fn(async () => ({
@@ -173,6 +175,55 @@ it("submits the concrete queue selection and defaults to no idle restart", async
       queueId: "queue-1",
       selected: ["MD/new"],
       restartWhenIdle: false,
+    })
+  );
+});
+it("removes installed mods into the uninstalled queue, approves their removal, and adds them back", async () => {
+  const api = bridge();
+  const queue = api.state.queue!;
+  const gone = {
+    branch: "MD/gone",
+    sha: "e".repeat(40),
+    status: "uninstalled-local",
+  };
+  const parked = {
+    branch: "MD/parked",
+    sha: "f".repeat(40),
+    status: "uninstalled-open",
+  };
+  queue.installed.push(gone);
+  queue.removals = [gone];
+  queue.uninstalled = [gone, parked];
+  render(<LocalModQueueDialog isOpen onClose={vi.fn()} />);
+  const removal = await screen.findByRole("checkbox", { name: "Include Gone" });
+  await waitFor(() =>
+    expect((removal as HTMLInputElement).checked).toBe(true)
+  );
+  fireEvent.click(screen.getByTestId("local-mods-update"));
+  await waitFor(() =>
+    expect(api.localModsCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "update",
+        selected: ["MD/one", "MD/new", "MD/gone"],
+      })
+    )
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /^Installed/ }));
+  expect(screen.queryByRole("button", { name: "Remove Gone" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Remove One" }));
+  await waitFor(() =>
+    expect(api.localModsCommand).toHaveBeenCalledWith({
+      action: "remove",
+      branch: "MD/one",
+    })
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Uninstalled/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add back Parked" }));
+  await waitFor(() =>
+    expect(api.localModsCommand).toHaveBeenCalledWith({
+      action: "restore",
+      branch: "MD/parked",
     })
   );
 });

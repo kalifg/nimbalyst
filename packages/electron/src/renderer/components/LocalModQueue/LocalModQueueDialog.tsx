@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
   ModCommand,
+  ModQueue,
   ModQueueState,
   ModPhase,
+  ModSelection,
   LocalMod,
 } from "../../../shared/localMods";
 import "./LocalModQueueDialog.css";
@@ -60,6 +62,27 @@ const name = (mod: LocalMod) =>
     .split("-")
     .map((s, i) => (i ? s : s.charAt(0).toUpperCase() + s.slice(1)))
     .join(" ");
+const isRemoval = (queue: ModQueue, mod: LocalMod) =>
+  queue.removals.some((r) => r.branch === mod.branch);
+/** New or changed revisions, then installed mods the registry no longer builds. */
+const pendingChanges = (queue?: ModQueue) =>
+  queue
+    ? [
+        ...queue.available.filter(
+          (p) =>
+            queue.installed.find((i) => i.branch === p.branch)?.sha !== p.sha
+        ),
+        ...queue.removals,
+      ]
+    : [];
+const inSelection = (
+  queue: ModQueue,
+  selection: ModSelection,
+  mod: LocalMod
+) => {
+  const chosen = selection.patches.find((p) => p.branch === mod.branch);
+  return isRemoval(queue, mod) ? !chosen : chosen?.sha === mod.sha;
+};
 const busyPhases: ModPhase[] = [
   "rebuilding",
   "validating",
@@ -78,7 +101,9 @@ export function LocalModQueueDialog({
   onClose: () => void;
 }) {
   const [state, setState] = useState<ModQueueState>();
-  const [tab, setTab] = useState<"pending" | "installed">("pending");
+  const [tab, setTab] = useState<"pending" | "installed" | "uninstalled">(
+    "pending"
+  );
   const [selected, setSelected] = useState<string[]>([]);
   const [restartWhenIdle, setRestartWhenIdle] = useState(false);
   const [error, setError] = useState<string>();
@@ -119,16 +144,14 @@ export function LocalModQueueDialog({
   useEffect(() => {
     if (!state?.queue || initializedQueue.current === state.queue.id) return;
     initializedQueue.current = state.queue.id;
+    const queue = state.queue;
     setSelected(
-      state.queue.available
+      pendingChanges(queue)
         .filter(
           (p) =>
-            state.queue!.installed.find((i) => i.branch === p.branch)?.sha !==
-              p.sha &&
-            (!state.selection ||
-              state.phase === "stale" ||
-              state.selection.patches.find((i) => i.branch === p.branch)
-                ?.sha === p.sha)
+            !state.selection ||
+            state.phase === "stale" ||
+            inSelection(queue, state.selection, p)
         )
         .map((p) => p.branch)
     );
@@ -147,10 +170,7 @@ export function LocalModQueueDialog({
   }, [state?.phase, state?.blockers.length]);
   if (!isOpen) return null;
   const queue = state?.queue;
-  const pending =
-    queue?.available.filter(
-      (p) => queue.installed.find((i) => i.branch === p.branch)?.sha !== p.sha
-    ) || [];
+  const pending = pendingChanges(queue);
   const phase = state?.phase || "review";
   const locked = busyPhases.includes(phase);
   const cannotAct = sending || !state?.supported || !queue;
@@ -165,9 +185,7 @@ export function LocalModQueueDialog({
     queue?.base === state.selection.base &&
     pending.every(
       (p) =>
-        selected.includes(p.branch) ===
-        (state.selection!.patches.find((i) => i.branch === p.branch)?.sha ===
-          p.sha)
+        selected.includes(p.branch) === inSelection(queue!, state.selection!, p)
     );
   const approved =
     selectionMatches &&
@@ -243,6 +261,18 @@ export function LocalModQueueDialog({
     setSelectionChanged(true);
     setRestartWhenIdle(false);
   };
+  const membershipDisabled = cannotAct || locked;
+  const removeButton = (mod: LocalMod) => (
+    <button
+      className="local-mod-action"
+      aria-label={`Remove ${name(mod)}`}
+      title="Move to Uninstalled. It stays out of builds until you add it back."
+      disabled={membershipDisabled}
+      onClick={() => void invoke({ action: "remove", branch: mod.branch })}
+    >
+      Remove
+    </button>
+  );
   return (
     <div className="local-mod-queue-overlay nim-overlay" onClick={onClose}>
       <section
@@ -291,6 +321,12 @@ export function LocalModQueueDialog({
             Installed <b>{queue?.installed.length ?? "…"}</b>
           </button>
           <button
+            aria-pressed={tab === "uninstalled"}
+            onClick={() => setTab("uninstalled")}
+          >
+            Uninstalled <b>{queue?.uninstalled.length ?? "…"}</b>
+          </button>
+          <button
             className="local-mods-refresh"
             disabled={sending || locked}
             onClick={() => void invoke({ action: "refresh" })}
@@ -329,6 +365,7 @@ export function LocalModQueueDialog({
                         (i) => i.branch === mod.branch
                       );
                       const included = selected.includes(mod.branch);
+                      const removal = isRemoval(queue!, mod);
                       return (
                         <div className="local-mod-row" key={mod.branch}>
                           <input
@@ -346,10 +383,20 @@ export function LocalModQueueDialog({
                               <span
                                 className={
                                   "local-mods-pill " +
-                                  (installed ? "updated" : "new")
+                                  (removal
+                                    ? "removed"
+                                    : installed
+                                    ? "updated"
+                                    : "new")
                                 }
                               >
-                                {installed ? "Updated" : "New"}
+                                {removal
+                                  ? mod.status === "accepted"
+                                    ? "Merged upstream"
+                                    : "Removed"
+                                  : installed
+                                  ? "Updated"
+                                  : "New"}
                               </span>
                             </div>
                             <p title={mod.note}>{description(mod)}</p>
@@ -357,7 +404,7 @@ export function LocalModQueueDialog({
                               {installed
                                 ? installed.sha.slice(0, 9)
                                 : "Not installed"}{" "}
-                              → {mod.sha.slice(0, 9)}
+                              → {removal ? "Not installed" : mod.sha.slice(0, 9)}
                             </code>
                           </div>
                           <div className="local-mod-state">
@@ -379,6 +426,7 @@ export function LocalModQueueDialog({
                                 ? "Checking"
                                 : "Not built"}
                             </small>
+                            {!removal && removeButton(mod)}
                           </div>
                         </div>
                       );
@@ -417,7 +465,7 @@ export function LocalModQueueDialog({
                   </p>
                 )}
               </>
-            ) : (
+            ) : tab === "installed" ? (
               <div className="local-mods-list">
                 {queue?.installed.map((mod) => (
                   <div className="local-mod-row installed" key={mod.branch}>
@@ -427,9 +475,59 @@ export function LocalModQueueDialog({
                       <p title={mod.note}>{description(mod)}</p>
                       <code>{mod.sha.slice(0, 9)}</code>
                     </div>
-                    <span className="local-mods-pill success">Installed</span>
+                    <div className="local-mod-state">
+                      {isRemoval(queue!, mod) ? (
+                        <span className="local-mods-pill removed">
+                          Removing
+                        </span>
+                      ) : (
+                        <>
+                          <span className="local-mods-pill success">
+                            Installed
+                          </span>
+                          {removeButton(mod)}
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
+              </div>
+            ) : queue?.uninstalled.length ? (
+              <div className="local-mods-list">
+                {queue.uninstalled.map((mod) => (
+                  <div className="local-mod-row uninstalled" key={mod.branch}>
+                    <span />
+                    <div>
+                      <strong>{name(mod)}</strong>
+                      <p title={mod.note}>{description(mod)}</p>
+                      <code>{mod.sha.slice(0, 9) || "Branch not found"}</code>
+                    </div>
+                    <div className="local-mod-state">
+                      {queue.installed.some((i) => i.branch === mod.branch) && (
+                        <small>Still installed</small>
+                      )}
+                      <button
+                        className="local-mod-action"
+                        aria-label={`Add back ${name(mod)}`}
+                        title="Return it to the build queue for your next update."
+                        disabled={membershipDisabled}
+                        onClick={() =>
+                          void invoke({ action: "restore", branch: mod.branch })
+                        }
+                      >
+                        Add back
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="local-mods-empty">
+                <h2>No uninstalled mods</h2>
+                <p>
+                  Mods you remove wait here, out of every build, until you add
+                  them back.
+                </p>
               </div>
             )}
           </div>
@@ -596,8 +694,10 @@ export function LocalModQueueDialog({
             )}
             <p>
               Queue, revision, base, or artifact changes require review again.
-              Excluding a pending update keeps its installed revision. Closing
-              this dialog does not cancel a pending restart.
+              Excluding a pending update or removal keeps its installed
+              revision. Removed mods leave the next approved build and wait
+              under Uninstalled. Closing this dialog does not cancel a pending
+              restart.
             </p>
             <p>
               Idle is checked across all windows, then checked again under an
