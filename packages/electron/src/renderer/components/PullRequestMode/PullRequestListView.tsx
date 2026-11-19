@@ -9,7 +9,7 @@
  */
 
 import type { JSX } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
@@ -66,31 +66,54 @@ export function PullRequestListView({
   const { activeFilters, trackerStatusFilters, sortKey, selectedItemId } = layout;
   const stateParam: 'open' | 'closed' = activeFilters.includes('closed') ? 'closed' : 'open';
   const awaitingMyReview = activeFilters.includes('awaiting-review');
+  const requestVersion = useRef(0);
+  const lastScope = useRef<string | null>(null);
+  const lastPollVersion = useRef(listUpdated?.version);
+  const scope = JSON.stringify([workspaceId, remote, stateParam, awaitingMyReview]);
 
-  const runFetch = useCallback(async () => {
+  const runFetch = useCallback(async (preferCached = false) => {
     if (!remote) return;
+    const version = ++requestVersion.current;
+    const isCurrent = () => version === requestVersion.current;
     setLoading(true);
     setError(null);
     try {
-      const rows = await getPullRequestService().list(workspaceId, remote, {
-        state: stateParam,
-        awaitingMyReview,
-      });
-      setPrList(rows);
+      const service = getPullRequestService();
+      const filters = { state: stateParam, awaitingMyReview };
+      try {
+        const cached = await service.list(workspaceId, remote, { ...filters, cacheOnly: true });
+        if (!isCurrent()) return;
+        if (cached.length > 0) setPrList(cached);
+      } catch (err) {
+        console.warn('[PullRequestListView] Failed to read cached PRs', err);
+      }
+      if (!isCurrent()) return;
+      const rows = await service.list(workspaceId, remote, { ...filters, preferCached });
+      if (isCurrent()) setPrList(rows);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load pull requests');
+      if (isCurrent()) setError(err instanceof Error ? err.message : 'Failed to load pull requests');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [workspaceId, remote, stateParam, awaitingMyReview, setPrList, setLoading, setError]);
 
-  // Fetch on enter / filter change / poll broadcast.
+  // Fetch on enter / filter change. Cleanup invalidates previous requests.
   useEffect(() => {
     if (isActive && remote) {
+      if (lastScope.current !== scope) setPrList([]);
+      lastScope.current = scope;
       void runFetch();
     }
-    // listUpdated?.version is the poll-broadcast trigger.
-  }, [isActive, remote, runFetch, listUpdated?.version]);
+    return () => { requestVersion.current++; };
+  }, [isActive, remote, runFetch, scope, setPrList]);
+
+  useEffect(() => {
+    if (lastPollVersion.current === listUpdated?.version) return;
+    lastPollVersion.current = listUpdated?.version;
+    if (isActive && listUpdated?.payload.workspacePath === workspaceId && listUpdated.payload.remote === remote) {
+      void runFetch(true);
+    }
+  }, [isActive, workspaceId, remote, runFetch, listUpdated]);
 
   // Client-side narrowing + sort over the cached rows.
   const visibleRows = useMemo(() => {
@@ -147,7 +170,12 @@ export function PullRequestListView({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto">
-        {error ? (
+        {error && prList.length > 0 && (
+          <div className="pr-list-refresh-error px-5 py-2 text-sm text-nim-error select-text" role="alert">
+            Refresh failed: {error}. Showing previously loaded pull requests.
+          </div>
+        )}
+        {error && prList.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-10 px-5 text-nim-error gap-2 text-sm">
             <MaterialSymbol icon="error" size={28} className="opacity-70" />
             <span className="text-center">{error}</span>

@@ -222,6 +222,18 @@ describe('PullRequestMode review session action', () => {
     store.set(prListAtom, []);
   });
 
+  it('starts scheduled polling without duplicating the visible list’s initial fetch', async () => {
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+      </JotaiProvider>,
+    );
+    await act(async () => {});
+    expect(mocks.startPolling).toHaveBeenCalledWith('/workspace', '/workspace', 'nimbalyst/nimbalyst');
+    expect(mocks.setFocus).toHaveBeenCalledWith('/workspace', true);
+    expect(mocks.pollNow).not.toHaveBeenCalled();
+  });
+
   it('creates and links a review session, opens it in the pane, and stays in PR mode', async () => {
     render(
       <JotaiProvider store={store}>
