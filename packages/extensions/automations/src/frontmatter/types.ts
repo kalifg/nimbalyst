@@ -52,7 +52,7 @@ export type AutomationSchedule = IntervalSchedule | DailySchedule | WeeklySchedu
 
 export type OutputMode = 'new-file' | 'append' | 'replace';
 
-export type AutomationProvider = 'claude-code' | 'claude' | 'openai' | 'openai-codex';
+export type AutomationProvider = 'claude-code' | 'claude' | 'openai' | 'openai-codex' | 'cursor-agent';
 
 export interface AutomationOutput {
   mode: OutputMode;

@@ -3,7 +3,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import type { AutomationStatus, AutomationSchedule, DayOfWeek, ScheduleType, ExecutionRecord } from '../frontmatter/types';
+import type { AutomationStatus, AutomationProvider, AutomationSchedule, DayOfWeek, ScheduleType, ExecutionRecord } from '../frontmatter/types';
 
 interface AIModel {
   id: string;
@@ -189,8 +189,8 @@ export const AutomationDocumentHeader: React.FC<DocumentHeaderComponentProps> = 
     (model: string) => {
       if (!status) return;
       const [provider] = model.split(':');
-      const providerValue = (provider === 'claude-code' || provider === 'claude' || provider === 'openai' || provider === 'openai-codex')
-        ? provider as 'claude-code' | 'claude' | 'openai' | 'openai-codex'
+      const providerValue = (provider === 'claude-code' || provider === 'claude' || provider === 'openai' || provider === 'openai-codex' || provider === 'cursor-agent')
+        ? provider as AutomationProvider
         : undefined;
       handleUpdate({ model: model || undefined, provider: providerValue });
     },

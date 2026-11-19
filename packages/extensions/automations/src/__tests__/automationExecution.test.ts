@@ -225,6 +225,23 @@ Report status.
     }));
   });
 
+  it('dispatches a Cursor model and preserves its routing after a successful run', async () => {
+    const path = 'nimbalyst-local/automations/codex-scout.md';
+    const model = 'cursor-agent:claude-sonnet-5-5-high';
+    const content = automationFile().replace('provider: openai-codex', 'provider: cursor-agent')
+      .replace('openai-codex:gpt-5.6-sol', model);
+    const harness = makeHarness([[path, content]]);
+    const sendPrompt = vi.fn().mockResolvedValue({ sessionId: 'cursor-run', response: 'all quiet' });
+    await activate({ services: { filesystem: harness.filesystem, ui: harness.ui, ai: { sendPrompt } }, subscriptions: disposables });
+    const result = await aiTools.find((tool) => tool.name === 'automations.run')!.handler({ id: 'codex-scout' }, {} as never);
+    expect(sendPrompt).toHaveBeenCalledWith(expect.objectContaining({ provider: 'cursor-agent', model }));
+    expect(result).toMatchObject({ success: true });
+    expect(parseAutomationStatus(harness.files.get(path)!)).toMatchObject({
+      provider: 'cursor-agent', model, lastRunStatus: 'success', runCount: 1,
+      schedule: { type: 'daily', time: '09:00' },
+    });
+  });
+
   it('records a Codex prompt rejection as an error while preserving the failure output', async () => {
     const path = 'nimbalyst-local/automations/codex-scout.md';
     const files = new Map([[path, automationFile()]]);

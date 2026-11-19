@@ -68,6 +68,15 @@ export function resolveProviderEnabled(
   return DEFAULT_ENABLED_PROVIDERS.has(provider);
 }
 
+/** Apply a workspace override without losing detected CLI defaults. */
+export function resolveWorkspaceProviderEnabled(
+  provider: string,
+  globalConfig: { enabled?: boolean } | undefined,
+  workspaceConfig?: { enabled?: boolean },
+): boolean {
+  return workspaceConfig?.enabled ?? resolveProviderEnabled(provider, globalConfig);
+}
+
 /**
  * Single gate deciding whether a catalog model reaches the picker. Extracted from
  * the `ai:getModels` handler so the behavior that once silently hid Fable 5 is
