@@ -290,6 +290,7 @@ Twelve built-in provider lanes, plus any agent an extension contributes. Every l
 - Answer interactive prompts from mobile
 - AI model picker (synced from desktop)
 - Archive/unarchive sessions
+- Review and approve archive, restore and permanent deletion batches proposed by local owner tools.
 - Context usage display
 - Queued prompt management
 - Hierarchical session navigation follows nested orchestrators within workstreams and worktrees on iOS and Android

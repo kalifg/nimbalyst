@@ -328,7 +328,8 @@ export async function shutdownHttpServer(): Promise<void> {
 }
 
 export async function startMcpHttpServer(
-  startPort: number = 3456
+  startPort: number = 3456,
+  ownerSessions?: OwnerSessionHandler,
 ): Promise<{ httpServer: any; port: number }> {
   let port = startPort;
   let httpServer: any = null;
@@ -336,7 +337,7 @@ export async function startMcpHttpServer(
 
   while (maxAttempts > 0) {
     try {
-      httpServer = await tryCreateServer(port);
+      httpServer = await tryCreateServer(port, ownerSessions);
       break;
     } catch (error: any) {
       if (error.code === "EADDRINUSE") {
@@ -818,12 +819,18 @@ function isInitializePayload(payload: unknown): boolean {
 
 // ---- HTTP Server Creation ----
 
-async function tryCreateServer(port: number): Promise<any> {
+type OwnerSessionHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+
+async function tryCreateServer(port: number, ownerSessions?: OwnerSessionHandler): Promise<any> {
   return new Promise((resolve, reject) => {
     const httpServer = createServer(
       async (req: IncomingMessage, res: ServerResponse) => {
         const parsedUrl = parseUrl(req.url || "", true);
         const pathname = parsedUrl.pathname;
+        if (pathname === "/owner/sessions" && ownerSessions) {
+          await ownerSessions(req, res);
+          return;
+        }
         const mcpSessionIdHeader = getMcpSessionIdHeader(req);
 
         // Handle CORS preflight.

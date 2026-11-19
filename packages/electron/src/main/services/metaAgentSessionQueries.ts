@@ -15,8 +15,19 @@ import { SESSION_DESCENDANTS_CTE } from './sessionHierarchy';
 const LIFETIME_BACKSTOP = 50;
 
 /** A session that is active, or has a durable pending/executing prompt that will make it so. */
-const SESSION_IN_FLIGHT_SQL = `(status IN ('running', 'waiting_for_input')
+export const SESSION_IN_FLIGHT_SQL = `(status IN ('running', 'waiting_for_input')
   OR EXISTS (SELECT 1 FROM queued_prompts q WHERE q.session_id = ai_sessions.id AND q.status IN ('pending', 'executing')))`;
+
+export async function assertSessionTreeIdle(targetId: string, db: Pick<typeof databaseWorker, 'query'> = databaseWorker): Promise<void> {
+  const { rows } = await db.query<{ id: string; in_flight: number }>(
+    `${SESSION_DESCENDANTS_CTE}
+     SELECT id, CASE WHEN ${SESSION_IN_FLIGHT_SQL} THEN 1 ELSE 0 END AS in_flight
+     FROM ai_sessions WHERE id IN (SELECT id FROM session_subtree)`,
+    [targetId],
+  );
+  if (!rows.length) throw new Error('Session not found');
+  if (rows.some(row => Number(row.in_flight))) throw new Error('Session or descendant is in flight');
+}
 
 export async function getSessionStatusRow(sessionId: string, workspaceId: string): Promise<any | null> {
   const { rows } = await databaseWorker.query<any>(

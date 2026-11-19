@@ -59,6 +59,25 @@ export function recordDeletedExternalSession(providerId: string, externalId: str
   getStorage().set([...keys]);
 }
 
+const pendingDeletes = new Set<string>();
+
+/** The follower must see the record before the row disappears. A refused delete still belongs to the follower. */
+export async function deleteWithExternalSessionRecord(providerId: string, externalId: string, remove: () => Promise<void>): Promise<void> {
+  const key = keyOf(providerId, externalId);
+  if (pendingDeletes.has(key)) throw new Error('Session deletion is already in progress');
+  const previouslyDeleted = loaded().has(key);
+  pendingDeletes.add(key);
+  try {
+    recordDeletedExternalSession(providerId, externalId);
+    await remove();
+  } catch (error) {
+    if (!previouslyDeleted && loaded().delete(key)) getStorage().set([...loaded()]);
+    throw error;
+  } finally {
+    pendingDeletes.delete(key);
+  }
+}
+
 export function isDeletedExternalSession(providerId: string, externalId: string): boolean {
   return loaded().has(keyOf(providerId, externalId));
 }
