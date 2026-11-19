@@ -229,7 +229,12 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
    * cannot mask an inherited value there.
    */
   protected buildChildEnvironment(): Record<string, string> {
-    return buildHeadlessChildEnvironment(this.getLoaders());
+    return this.withAccountCredentials(buildHeadlessChildEnvironment(this.getLoaders()));
+  }
+
+  /** Adds the session account's credentials to the scrubbed child env; the global login adds none. */
+  protected withAccountCredentials(env: Record<string, string>): Record<string, string> {
+    return env;
   }
 
   async *sendMessage(

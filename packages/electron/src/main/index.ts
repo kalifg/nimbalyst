@@ -64,6 +64,7 @@ import { registerSlashCommandHandlers } from './ipc/SlashCommandHandlers';
 import { registerActionPromptHandlers } from './ipc/ActionPromptHandlers';
 import { registerClaudeCodeHandlers } from './ipc/ClaudeCodeHandlers';
 import { registerCodexAuthHandlers } from './ipc/CodexAuthHandlers';
+import { registerAgentAccountHandlers } from './ipc/AgentAccountHandlers';
 import { initializeClaudeCodeSessionHandlers } from './ipc/ClaudeCodeSessionHandlers';
 import { getExternalSessionService, stopExternalSessionService } from './services/externalSessions/ExternalSessionService';
 import { registerNotificationHandlers } from './ipc/NotificationHandlers';
@@ -228,7 +229,7 @@ import { registerCodexUsageHandlers } from './ipc/CodexUsageHandlers';
 import { codexUsageService } from './services/CodexUsageService';
 import { registerGeminiUsageHandlers } from './ipc/GeminiUsageHandlers';
 import { geminiUsageService } from './services/GeminiUsageService';
-import { codexAuthService } from './services/CodexAuthService';
+import { codexAuthServiceFor, shutdownCodexAuthServices } from './services/CodexAuthService';
 import { registerExtensionHandlers, getClaudePluginPaths, initializeExtensionFileTypes } from './ipc/ExtensionHandlers';
 import { registerExtensionPermissionHandlers } from './ipc/ExtensionPermissionHandlers';
 import { registerTrackerImporterHandlers } from './ipc/TrackerImporterHandlers';
@@ -1802,6 +1803,7 @@ app.whenReady().then(async () => {
     registerProjectAppearanceHandlers();
     registerClaudeCodeHandlers();
     registerCodexAuthHandlers();
+    registerAgentAccountHandlers();
     initializeClaudeCodeSessionHandlers();  // Initialize Claude Code session import
     getExternalSessionService().initialize(); // Explicit opt-in only; waits for first usable before watching.
     registerAnalyticsHandlers();
@@ -2471,9 +2473,9 @@ app.whenReady().then(async () => {
     // as the only valid "not signed in" signal -- `requiresOpenaiAuth` can be
     // true on signed-in-but-no-codex-access plans, which is a different state
     // and should surface as a 401 mid-turn, not as a sign-in prompt.
-    OpenAICodexProvider.setCodexAuthGate(async () => {
+    OpenAICodexProvider.setCodexAuthGate(async (accountConfigDir) => {
       try {
-        const status = await codexAuthService.getStatus(true);
+        const status = await codexAuthServiceFor(accountConfigDir).getStatus(true);
         return { requiresOpenaiAuth: status.account === null };
       } catch (err) {
         console.warn('[CODEX] codexAuthService.getStatus() failed in auth gate:', err);
@@ -3635,7 +3637,7 @@ app.on('before-quit', async (event) => {
 
         // Tear down the codex auth app-server child if it was lazily started.
         try {
-            codexAuthService.shutdown();
+            shutdownCodexAuthServices();
         } catch (e) {
             console.warn('[QUIT] codexAuthService shutdown failed:', e);
         }

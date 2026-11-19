@@ -80,6 +80,7 @@ import {
 } from './store/atoms/settingAtomFamily';
 import { registerGutterCustomizationListener } from './store/listeners/gutterCustomizationListeners';
 import { registerDeveloperModeListener } from './store/listeners/developerModeListeners';
+import { registerProjectAgentDefaultsListener } from './store/listeners/projectAgentDefaultsListeners';
 import { waitForMaterialSymbols } from './utils/materialSymbolsReady';
 
 // console.log('[RENDERER] Imports complete at', new Date().toISOString());
@@ -209,6 +210,7 @@ await Promise.allSettled([
   initAgentFilePlacement(),
   initAgentModeSettings().then((settings) => {
     store.set(agentModeSettingsAtom, settings);
+    registerProjectAgentDefaultsListener();
   }),
   initDeveloperFeatureSettings().then((settings) => {
     store.set(developerFeatureSettingsAtom, settings);

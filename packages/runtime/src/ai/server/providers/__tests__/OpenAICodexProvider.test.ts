@@ -2039,6 +2039,41 @@ describe('OpenAICodexProvider', () => {
     });
   });
 
+  describe('account config dir', () => {
+    async function codexEnvFor(accountConfigDir: string | undefined) {
+      const createSession = vi.fn(async () => ({ id: 'thread-acct', platform: 'codex-app-server', raw: { fake: true } }));
+      const protocol = {
+        platform: 'codex-app-server',
+        createSession,
+        resumeSession: vi.fn(),
+        forkSession: vi.fn(),
+        sendMessage: vi.fn(() => createAsyncEventStream([
+          { type: 'complete', content: 'ok', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+        ])),
+        abortSession: vi.fn(),
+        cleanupSession: vi.fn(),
+      } as any;
+      const provider = new OpenAICodexProvider({ apiKey: 'test-key' }, { protocol });
+      await provider.initialize({ apiKey: 'test-key', model: 'openai-codex:gpt-5', accountConfigDir });
+      for await (const _ of provider.sendMessage('hi', undefined, 'session-acct', [], process.cwd())) {
+        // drain
+      }
+      return (createSession.mock.calls[0] as any[])[0].raw.codexEnv as Record<string, string> | undefined;
+    }
+
+    it('points the Codex child at the chosen account, ahead of shell env, without leaking API keys', async () => {
+      OpenAICodexProvider.setShellEnvironmentLoader(() => ({ CODEX_HOME: '/ambient/shell', OPENAI_API_KEY: 'sk-shell' }));
+      const env = await codexEnvFor('/accounts/codex-2');
+      expect(env?.CODEX_HOME).toBe('/accounts/codex-2');
+      expect(env?.OPENAI_API_KEY).toBeUndefined();
+    });
+
+    it('does not set CODEX_HOME when no account is chosen', async () => {
+      const env = await codexEnvFor(undefined);
+      expect(env?.CODEX_HOME).toBe(process.env.CODEX_HOME);
+    });
+  });
+
   describe('Live Codex SDK integration', () => {
     const hasApiKey = !!process.env.OPENAI_API_KEY;
     const runProviderTests = process.env.RUN_AI_PROVIDER_TESTS === 'true';

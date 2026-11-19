@@ -49,13 +49,21 @@ export interface BuildSdkOptionsDeps {
   };
   teammateManager: {
     lastUsedCwd?: string | undefined;
+    lastUsedAccountConfigDir?: string | undefined;
     lastUsedSessionId?: string | undefined;
     lastUsedPermissionsPath?: string | undefined;
     packagedBuildOptions?: any;
     resolveTeamContext: (sessionId?: string) => Promise<string | undefined>;
   };
   sessions: { getSessionId: (sessionId: string) => string | null | undefined };
-  config: { model?: string; apiKey?: string; effortLevel?: string; thinkingMode?: ThinkingMode };
+  config: {
+    model?: string;
+    apiKey?: string;
+    effortLevel?: string;
+    thinkingMode?: ThinkingMode;
+    /** The chosen account's Claude config dir; explicit session state, never read from the environment. */
+    accountConfigDir?: string;
+  };
   abortController: AbortController;
   /**
    * True when an enterprise `managed-mcp.json` forbids passing MCP servers at
@@ -380,6 +388,7 @@ export async function buildSdkOptions(
 
   // Capture lead config for teammate spawning
   teammateManager.lastUsedCwd = workspacePath;
+  teammateManager.lastUsedAccountConfigDir = config.accountConfigDir;
   teammateManager.lastUsedSessionId = sessionId;
   teammateManager.lastUsedPermissionsPath = permissionsPath;
 
@@ -506,6 +515,12 @@ export async function buildSdkOptions(
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1',
       }),
   });
+
+  // The account chosen for this session outranks any CLAUDE_CONFIG_DIR from the
+  // process, login shell or ~/.claude/settings.json, which describe the global login.
+  if (config.accountConfigDir) {
+    env.CLAUDE_CONFIG_DIR = config.accountConfigDir;
+  }
 
   // NIM-376: Overlay enhanced PATH so the Claude Code SDK can find stdio MCP
   // subprocess binaries (`npx`, `uvx`, `docker`, ...) when Nimbalyst is launched

@@ -52,14 +52,17 @@ vi.mock('../../services/analytics/AnalyticsService.ts', () => ({
 vi.mock('../../utils/store', () => ({
   shouldShowClaudeCodeWindowsWarning: vi.fn(() => false),
   dismissClaudeCodeWindowsWarning: vi.fn(),
+  getAgentAccounts: () => [
+    { id: 'work', provider: 'claude-code', label: 'Work', configDir: '/Users/m/.claude-work' },
+  ],
 }));
 
 import { registerClaudeCodeHandlers } from '../ClaudeCodeHandlers';
 
-async function invokeCheckLogin() {
+async function invokeCheckLogin(accountId?: string) {
   const handler = mocks.handlers.get('claude-code:check-login');
   if (!handler) throw new Error('check-login handler not registered');
-  return handler({}, undefined);
+  return handler({}, accountId);
 }
 
 describe('claude-code:check-login honesty', () => {
@@ -104,5 +107,37 @@ describe('claude-code:check-login honesty', () => {
 
     expect(result.isLoggedIn).toBe(true);
     expect(result.email).toBe('user@example.com');
+  });
+
+  describe('per-account login check', () => {
+    it('checks the chosen account by pointing the CLI at its config dir', async () => {
+      mocks.resolveClaudeCodeExecutablePath.mockReturnValue('/bundled/claude');
+      mocks.accountInfo.mockResolvedValue({ email: 'work@example.com' });
+
+      const result = await invokeCheckLogin('work');
+
+      expect(result.email).toBe('work@example.com');
+      expect(mocks.query.mock.calls[0][0].options.env.CLAUDE_CONFIG_DIR).toBe('/Users/m/.claude-work');
+    });
+
+    it('leaves the config dir to the CLI for the default account', async () => {
+      mocks.resolveClaudeCodeExecutablePath.mockReturnValue('/bundled/claude');
+      mocks.accountInfo.mockResolvedValue({ email: 'me@example.com' });
+      mocks.setupClaudeCodeEnvironment.mockReturnValueOnce({ PATH: '/fake/path' });
+
+      await invokeCheckLogin();
+
+      expect(mocks.query.mock.calls[0][0].options.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    });
+
+    it('reports a deleted account as not logged in instead of checking the global login', async () => {
+      mocks.resolveClaudeCodeExecutablePath.mockReturnValue('/bundled/claude');
+
+      const result = await invokeCheckLogin('gone');
+
+      expect(result.isLoggedIn).toBe(false);
+      expect(result.error).toMatch(/no longer configured/);
+      expect(mocks.query).not.toHaveBeenCalled();
+    });
   });
 });

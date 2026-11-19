@@ -1,6 +1,7 @@
 import type { StoredProjectAppearance } from '../../shared/projectAppearance';
 import { normalizePromptTemplateOverride, type PromptTemplateId, type PromptTemplateOverride } from '../../shared/promptTemplates';
 import { normalizeAIProviderOverrides } from './normalizeAIProviderOverrides';
+import { normalizeAgentAccounts, type AgentAccount } from '../services/agentAccounts/agentAccounts';
 export { normalizeAIProviderOverrides } from './normalizeAIProviderOverrides';
 import { getProviderCredentials, subscribeProviderCredentialChanges } from '../services/credentials/providerCredentials';
 import { SAVED_CREDENTIAL } from '../../shared/providerCredentials';
@@ -172,6 +173,9 @@ interface AppStoreSchema {
   trayPanelWidth?: number;
   // Default AI model for new sessions (format: "provider:model" e.g., "claude-code:sonnet")
   defaultAIModel?: string;
+  // Extra Claude Code / Codex logins, each a separate CLI config dir. The CLI's own
+  // global login is the implicit "default" account and is not stored here.
+  agentAccounts?: AgentAccount[];
   // Defaults for the composer's effort / extended-thinking selectors. Both are
   // written as a side effect of changing the selector, so the choice sticks
   // across new sessions.
@@ -497,8 +501,12 @@ export interface ProviderOverride {
  * - Use project-specific API keys (e.g., client-provided keys)
  */
 export interface AIProviderOverrides {
+  /** Default model for new sessions in this project ("provider:model"); wins over defaultProvider. */
+  defaultModel?: string;
   /** Override default provider for this project */
   defaultProvider?: string;
+  /** Account new sessions of each provider run under; absent means the CLI's global login. */
+  accountByProvider?: Record<string, string>;
   /** Override the path to a custom Claude Code executable for this project.
    * Absent (undefined) means "inherit the global value"; any string set here is
    * used as-is and overrides the global setting. To remove an existing override,
@@ -2197,6 +2205,14 @@ export function getDefaultAIModel(): string | undefined {
 
 export function setDefaultAIModel(model: string): void {
   getAppStore().set('defaultAIModel', model);
+}
+
+export function getAgentAccounts(): AgentAccount[] {
+  return normalizeAgentAccounts(getAppStore().get('agentAccounts'));
+}
+
+export function saveAgentAccounts(accounts: AgentAccount[]): void {
+  getAppStore().set('agentAccounts', normalizeAgentAccounts(accounts));
 }
 
 /**

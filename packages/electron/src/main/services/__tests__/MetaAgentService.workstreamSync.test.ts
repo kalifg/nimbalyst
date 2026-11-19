@@ -47,6 +47,9 @@ vi.mock('../SyncManager', () => ({
 
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
+vi.mock('../agentAccounts/agentAccountService', () => ({
+  resolveDefaultsForWorkspace: () => ({ model: undefined, accountByProvider: {} }),
+}));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));

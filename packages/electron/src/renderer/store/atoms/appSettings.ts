@@ -27,6 +27,7 @@ import { BetaFeatureTag } from '../../../shared/betaFeatures';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import { onSettingChanged } from './settingAtomFamily';
+import { projectDefaultModelAtom } from './projectAgentDefaults';
 import {
   type GutterCustomizationState,
   type GutterSection,
@@ -1115,9 +1116,9 @@ function scheduleAgentModePersist(settings: AgentModeSettings): void {
 // === Derived read-only atoms (slices) ===
 
 /**
- * Default model for new agent sessions.
+ * Default model for new agent sessions: the active project's own choice, else the global one.
  */
-export const defaultAgentModelAtom = atom((get) => get(agentModeSettingsAtom).defaultModel);
+export const defaultAgentModelAtom = atom((get) => get(projectDefaultModelAtom) ?? get(agentModeSettingsAtom).defaultModel);
 
 /**
  * Default effort level for Opus 4.6 adaptive reasoning.

@@ -1,4 +1,5 @@
 import { CodexWindowsSandboxSection } from './CodexWindowsSandboxSection';
+import { AgentAccountsSection } from './AgentAccountsSection';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
@@ -323,6 +324,8 @@ export function OpenAICodexPanel({
           )}
         </div>
       )}
+
+      {config.enabled && <AgentAccountsSection provider="openai-codex" />}
     </div>
   );
 }

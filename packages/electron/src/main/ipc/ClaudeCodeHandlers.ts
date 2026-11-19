@@ -9,6 +9,7 @@ import { AnalyticsService } from "../services/analytics/AnalyticsService.ts";
 import { shouldShowClaudeCodeWindowsWarning, dismissClaudeCodeWindowsWarning } from '../utils/store';
 import os from "os";
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
+import { accountConfigDirFor } from '../services/agentAccounts/accountLookup';
 
 // Use IPC component logger for this file
 const log = logger.ipc;
@@ -17,6 +18,19 @@ const analytics = AnalyticsService.getInstance();
 /** Wrap a path for safe inclusion in a POSIX shell command (handles spaces and quotes). */
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Shell-quoted for embedding in an AppleScript or `bash -c "..."` string. */
+function scriptSafeQuote(value: string): string {
+  return shellQuote(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/**
+ * `env` arguments that point a login or logout terminal at one account. A macOS or
+ * Linux terminal starts its own shell, so the spawn env alone never reaches the CLI.
+ */
+function accountEnvArgs(configDir: string | undefined): string {
+  return configDir ? `CLAUDE_CONFIG_DIR=${scriptSafeQuote(configDir)} ` : '';
 }
 
 /**
@@ -74,10 +88,12 @@ export function registerClaudeCodeHandlers() {
     return status;
   });
   // Check login status
-  safeHandle('claude-code:check-login', async () => {
+  safeHandle('claude-code:check-login', async (_event, accountId?: string) => {
     try {
       // Setup environment for packaged builds
       const env = setupClaudeCodeEnvironment();
+      const accountConfigDir = accountConfigDirFor('claude-code', accountId);
+      if (accountConfigDir) env.CLAUDE_CONFIG_DIR = accountConfigDir;
 
       // Resolve the SAME binary the run path uses (sdkOptionsBuilder ->
       // resolveClaudeAgentCliPath, allowSystemFallback: false). Verification must
@@ -159,11 +175,14 @@ export function registerClaudeCodeHandlers() {
   });
 
   // Handle claude login command
-  safeHandle('claude-code:login', async (_event, workspacePath?: string) => {
+  safeHandle('claude-code:login', async (_event, workspacePath?: string, accountId?: string) => {
     try {
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_login', {platform: platform});
       const env = setupClaudeCodeEnvironment();
+      const accountConfigDir = accountConfigDirFor('claude-code', accountId);
+      if (accountConfigDir) env.CLAUDE_CONFIG_DIR = accountConfigDir;
+      const accountEnv = accountEnvArgs(accountConfigDir);
       const binaryPath = resolveClaudeCodeExecutablePath({
         pathValue: env.PATH,
         allowSystemFallback: true,
@@ -182,7 +201,7 @@ export function registerClaudeCodeHandlers() {
         const script = `
 tell application "Terminal"
   activate
-  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
+  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && env ${accountEnv}DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -205,7 +224,7 @@ end tell`;
 
         for (const terminal of terminals) {
           try {
-            spawn(terminal, ['-e', `bash -c "${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
+            spawn(terminal, ['-e', `bash -c "${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; env ${accountEnv}DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
               env,
               detached: true,
               stdio: 'ignore',
@@ -234,11 +253,14 @@ end tell`;
   });
 
   // Handle claude logout command
-  safeHandle('claude-code:logout', async () => {
+  safeHandle('claude-code:logout', async (_event, accountId?: string) => {
     try {
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_logout', {platform: platform});
       const env = setupClaudeCodeEnvironment();
+      const accountConfigDir = accountConfigDirFor('claude-code', accountId);
+      if (accountConfigDir) env.CLAUDE_CONFIG_DIR = accountConfigDir;
+      const accountEnv = accountEnvArgs(accountConfigDir);
       const binaryPath = resolveClaudeCodeExecutablePath({
         pathValue: env.PATH,
         allowSystemFallback: true,
@@ -252,7 +274,7 @@ end tell`;
         const script = `
 tell application "Terminal"
   activate
-  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
+  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && env ${accountEnv}DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -273,7 +295,7 @@ end tell`;
 
         for (const terminal of terminals) {
           try {
-            spawn(terminal, ['-e', `bash -c "clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; env DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
+            spawn(terminal, ['-e', `bash -c "clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; env ${accountEnv}DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1 ${shellQuote(binaryPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`], {
               env,
               detached: true,
               stdio: 'ignore'
