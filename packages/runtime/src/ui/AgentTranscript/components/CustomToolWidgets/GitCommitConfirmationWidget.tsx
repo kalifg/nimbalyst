@@ -617,12 +617,11 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
   const repoPath: string | undefined = args.repoPath;
   const targetWorktree: { path: string; branch: string | null } | undefined =
     args.targetWorktree && typeof args.targetWorktree.path === 'string' ? args.targetWorktree : undefined;
-  // The server requires manual approval for a sibling worktree, even when
-  // global auto-commit is on. Codex's tool-start row carries workingDirectory;
-  // the server's synthetic row carries the resolved targetWorktree instead.
-  const requiresManualApproval = !!targetWorktree ||
-    (typeof args.workingDirectory === 'string' && args.workingDirectory.length > 0);
-  const autoCommitForProposal = !!host?.autoCommitEnabled && !requiresManualApproval;
+  // The server stamps its authoritative `autoApproved` decision on the synthetic
+  // tool_use input. When absent (e.g. Codex raw tool_start before the synthetic
+  // row or older records), fall back to the user's auto-commit preference.
+  const autoCommitForProposal =
+    typeof args.autoApproved === 'boolean' ? args.autoApproved : !!host?.autoCommitEnabled;
   const repoLabel = useMemo(
     () => (repoPath ? repoPath.split('/').filter(Boolean).pop() : undefined),
     [repoPath]
@@ -1036,8 +1035,7 @@ export const GitCommitConfirmationWidget: React.FC<CustomToolWidgetProps> = ({
       </div>
 
       <div className="git-commit-widget__content p-2 flex flex-col gap-3">
-        {/* #1756: an explicit sibling worktree, not the session's checkout.
-            Never auto-committed, so the user sees where it lands first. */}
+        {/* #1756: an explicit sibling worktree, not the session's checkout. */}
         {targetWorktree && (
           <div className="git-commit-widget__target-worktree flex items-start gap-1.5 p-2 rounded border border-[var(--nim-warning)] bg-[var(--nim-bg)] text-[0.8125rem] text-[var(--nim-text)] select-text">
             <MaterialSymbol icon="alt_route" size={14} className="text-[var(--nim-warning)] mt-0.5" />

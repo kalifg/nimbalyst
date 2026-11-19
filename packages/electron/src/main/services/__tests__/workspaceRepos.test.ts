@@ -11,8 +11,14 @@ import * as os from 'os';
 import * as path from 'path';
 
 const rootsByWorkspace = new Map<string, string[]>();
+const enclosingGroupsByWorkspace = new Map<string, Array<{ path: string }>>();
+const globalDefaultDirs: Array<{ path: string }> = [];
+
 vi.mock('../../utils/store', () => ({
   getWorkspaceRoots: (workspacePath: string) => rootsByWorkspace.get(workspacePath) ?? [workspacePath],
+  getAttachedFolders: (workspacePath: string) => (rootsByWorkspace.get(workspacePath) ?? [workspacePath]).slice(1),
+  findEnclosingWorkspaceRootGroups: (workspacePath: string) => enclosingGroupsByWorkspace.get(workspacePath) ?? [],
+  getGlobalDefaultDirectories: () => globalDefaultDirs,
 }));
 
 import {
@@ -52,6 +58,8 @@ describe('workspace repos', () => {
     fs.mkdirSync(plainFolder, { recursive: true });
 
     rootsByWorkspace.clear();
+    enclosingGroupsByWorkspace.clear();
+    globalDefaultDirs.length = 0;
     clearWorkspaceRepoCache();
     __resetGitRootCache();
   });
@@ -177,5 +185,38 @@ describe('workspace repos', () => {
 
     expect(groups.get(winAttached)).toEqual(['C:\\work\\infra\\main.tf']);
     expect(groups.get(winPrimary)).toEqual(['C:\\work\\app\\src\\index.ts']);
+  });
+
+  it('resolves commits in sibling or deeply nested git repos under an enclosing Workspace Root Group (e.g. ~/src/ChessCom)', () => {
+    const chessComRoot = path.join(tmpRoot, 'ChessCom');
+    const chessWeb = path.join(chessComRoot, 'chess-web');
+    const chessApi = path.join(chessComRoot, 'services', 'chess-api');
+    mkRepo(chessWeb);
+    mkRepo(chessApi);
+
+    rootsByWorkspace.set(chessWeb, [chessWeb]);
+    enclosingGroupsByWorkspace.set(chessWeb, [{ path: chessComRoot }]);
+
+    expect(resolveRepoForFile(chessWeb, path.join(chessApi, 'src', 'handler.ts'))).toBe(chessApi);
+    expect(resolveRepoForFile(chessWeb, path.join(chessWeb, 'src', 'App.tsx'))).toBe(chessWeb);
+  });
+
+  it('resolves commits in git repos under Global Default Accessible Directories and project .claude additionalDirectories', () => {
+    const homeRepo = path.join(tmpRoot, 'home', 'dotfiles');
+    const extraRepo = path.join(tmpRoot, 'shared', 'schemas');
+    mkRepo(homeRepo);
+    mkRepo(extraRepo);
+
+    rootsByWorkspace.set(appRepo, [appRepo]);
+    globalDefaultDirs.push({ path: path.join(tmpRoot, 'home') });
+
+    fs.mkdirSync(path.join(appRepo, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(appRepo, '.claude', 'settings.local.json'),
+      JSON.stringify({ permissions: { additionalDirectories: [path.join(tmpRoot, 'shared')] } }),
+    );
+
+    expect(resolveRepoForFile(appRepo, path.join(homeRepo, '.zshrc'))).toBe(homeRepo);
+    expect(resolveRepoForFile(appRepo, path.join(extraRepo, 'user.json'))).toBe(extraRepo);
   });
 });

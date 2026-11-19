@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
-import { getSessionCommitCheckout, revalidateProposalWorktree } from '../gitCommitProposalTarget';
+import { getSessionCommitCheckout, revalidateProposalWorktree, revalidateProposalSelection } from '../gitCommitProposalTarget';
 import { loadGitCommitProposalRecord } from './gitCommitProposalPromptUtils';
 
 /** Written on every proposal record whose `workspacePath` is the validated session checkout. */
@@ -138,7 +138,8 @@ export async function resolveProposalCommitPaths(
   if (filesToStage) assertFilesInProposalRecord(record, filesToStage, record.workspacePath);
   const worktreePath = record.targetWorktree?.path;
   if (typeof worktreePath === 'string') {
-    await revalidateProposalWorktree(sessionId, worktreePath);
+    if (filesToStage) await revalidateProposalSelection(sessionId, worktreePath, worktreePath, filesToStage, true);
+    else await revalidateProposalWorktree(sessionId, worktreePath);
     return { workspacePath: worktreePath, repoPath: worktreePath };
   }
   if (record.commitTargetVersion !== COMMIT_TARGET_VERSION) {
@@ -146,6 +147,9 @@ export async function resolveProposalCommitPaths(
   }
   if (canonical(record.workspacePath) !== canonical(await getSessionCommitCheckout(sessionId))) {
     throw new Error(`This commit proposal no longer matches the session's checkout. ${PROPOSE_AGAIN}`);
+  }
+  if (filesToStage) {
+    await revalidateProposalSelection(sessionId, record.workspacePath, record.repoPath || record.workspacePath, filesToStage);
   }
   return {
     workspacePath: record.workspacePath,

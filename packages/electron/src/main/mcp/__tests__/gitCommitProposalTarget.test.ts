@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({ BrowserWindow: { fromId: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }) }, ipcMain: { on: mocks.ipcOn, removeListener: vi.fn() } }));
 vi.mock('../../utils/privateSettingsStore', () => ({ default: class { get() { return mocks.auto; } } }));
-vi.mock('../../services/gitCommitProposalTarget', () => ({ resolveGitCommitProposalTarget: mocks.target }));
+vi.mock('../../services/gitCommitProposalTarget', () => ({ revalidateProposalSelection: vi.fn(), resolveGitCommitProposalTarget: mocks.target }));
 vi.mock('../../services/GitCommitService', () => ({
   executeGitCommitAcrossRepos: mocks.commit,
   createGitCommitProposalResponse: (r: any) => r.success ? { action: 'committed', commitHash: r.commitHash } : { action: 'error', error: r.error },

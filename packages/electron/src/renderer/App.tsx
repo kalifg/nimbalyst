@@ -80,6 +80,7 @@ import {
 } from './store/atoms/sessions';
 import { dispatchCreateNewSession, openWorktreeSessionActionAtom } from './store/actions/sessionHistoryActions';
 import { openSessionInOwningProject } from './store/actions/sessionNotificationNavigation';
+import { openPullRequestInOwningProject } from './store/actions/openInProject';
 import { NavigationGutter } from './components/NavigationGutter';
 // NOTE: useTabs and useTabNavigation removed - EditorMode manages tabs now
 import type { ContentMode } from './types/WindowModeTypes';
@@ -310,7 +311,7 @@ import {
   trackerModeLayoutAtom,
   trackerSidebarCollapsedAtom,
 } from './store/atoms/trackers';
-import { prNavigateRequestAtom } from './store/atoms/pullRequests';
+import { prNavigateRequestAtom, prRemoteAtom } from './store/atoms/pullRequests';
 import {
   terminalPanelVisibleAtom,
   terminalPanelHeightAtom,
@@ -2251,6 +2252,21 @@ export default function App() {
     const handleNavigatePr = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (typeof detail?.remote === 'string' && typeof detail?.prNumber === 'number') {
+        const currentRemote = store.get(prRemoteAtom);
+        const wantedRemote = detail.remote.toLowerCase();
+        if (currentRemote && currentRemote.remote.toLowerCase() === wantedRemote) {
+          setActiveMode('pr-review');
+          store.set(prNavigateRequestAtom, {
+            remote: detail.remote,
+            prNumber: detail.prNumber,
+            version: detail.version ?? Date.now(),
+          });
+          return;
+        }
+        if (workspacePath) {
+          void openPullRequestInOwningProject(workspacePath, detail.remote, detail.prNumber);
+          return;
+        }
         setActiveMode('pr-review');
         store.set(prNavigateRequestAtom, {
           remote: detail.remote,
@@ -2262,7 +2278,7 @@ export default function App() {
 
     window.addEventListener('nimbalyst:navigate-pr', handleNavigatePr);
     return () => window.removeEventListener('nimbalyst:navigate-pr', handleNavigatePr);
-  }, [setActiveMode]);
+  }, [setActiveMode, workspacePath]);
 
   // Host hook for converting a legacy inline tracker embed into a real tracked
   // item. The runtime TrackerPlugin (platform-agnostic) calls this to create

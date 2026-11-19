@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+
 import { resolveTrackerItemFromDocumentService, resolveTrackerRowByReference } from '../trackerToolItemAccess';
 
 interface Row {
@@ -103,5 +104,20 @@ describe('resolveTrackerRowByReference', () => {
   it('keeps refusing recycled LC keys', async () => {
     const db = fakeDb(ROWS);
     await expect(resolveTrackerRowByReference(db, 'LC-7', '/src/app')).resolves.toBeNull();
+  });
+
+  describe('cross-project task resolution', () => {
+    it('resolves a team key from another local project when the caller has no such item', async () => {
+      const db = fakeDb(ROWS);
+      await expect(resolveTrackerRowByReference(db, 'NIM-212', '/elsewhere/site')).resolves.toMatchObject({
+        id: 'c',
+        workspace: '/src/app',
+      });
+    });
+
+    it('never resolves a local number from another project', async () => {
+      const db = fakeDb(ROWS);
+      await expect(resolveTrackerRowByReference(db, 'NIM.9', '/src/site')).resolves.toBeNull();
+    });
   });
 });

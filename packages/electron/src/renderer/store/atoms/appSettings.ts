@@ -1860,6 +1860,17 @@ export interface AdditionalDirectory {
   addedAt: number;
 }
 
+export interface WorkspaceRootGroupInfo {
+  path: string;
+  allowFilesystemAccess: boolean;
+  inheritTrust?: boolean;
+  repoCount?: number;
+}
+
+export interface GlobalAccessibleDirectoryInfo {
+  path: string;
+}
+
 /**
  * Allowed URL pattern for web fetch.
  */
@@ -1885,6 +1896,8 @@ export interface WorkspacePermissionsState {
   allowedUrlPatterns: AllowedUrlPattern[];
   /** Issue #628: opt-in automatic reviewer for "Allow All" workspaces. */
   allowAllUsesClassifier: boolean;
+  enclosingRootGroups?: WorkspaceRootGroupInfo[];
+  globalDefaultDirectories?: GlobalAccessibleDirectoryInfo[];
   loading: boolean;
   error: string | null;
 }
@@ -1898,6 +1911,8 @@ const defaultWorkspacePermissionsState: WorkspacePermissionsState = {
   additionalDirectories: [],
   allowedUrlPatterns: [],
   allowAllUsesClassifier: false,
+  enclosingRootGroups: [],
+  globalDefaultDirectories: [],
   loading: true,
   error: null,
 };
@@ -1943,6 +1958,8 @@ export async function loadWorkspacePermissions(workspacePath: string): Promise<W
         additionalDirectories: result.additionalDirectories || [],
         allowedUrlPatterns: result.allowedUrlPatterns || [],
         allowAllUsesClassifier: result.allowAllUsesClassifier === true,
+        enclosingRootGroups: result.enclosingRootGroups || [],
+        globalDefaultDirectories: result.globalDefaultDirectories || [],
         loading: false,
         error: null,
       };

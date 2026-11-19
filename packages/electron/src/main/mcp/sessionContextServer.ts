@@ -30,6 +30,10 @@ import {
   LIST_CITABLE_INPUTS_TOOL_SCHEMA,
 } from "../services/pageCitations/listCitableInputs";
 import { handleListCitableInputs } from "../services/pageCitations/listCitableInputsHandler";
+import {
+  canAccessProjectSessions,
+  resolveTargetWorkspaceForSessionTool,
+} from "../services/sessionAccessPolicy";
 
 // ─── Utilities ──────────────────────────────────────────────────────
 
@@ -134,6 +138,16 @@ async function handleGetSessionSummary(
   if (!session) {
     return `Error: Session ${sessionId} not found`;
   }
+  if (
+    targetSessionId &&
+    targetSessionId !== currentSessionId &&
+    workspaceId &&
+    session.workspacePath &&
+    !canAccessProjectSessions(workspaceId, session.workspacePath)
+  ) {
+    return `Error: Session ${sessionId} belongs to a different workspace`;
+  }
+  const effectiveWorkspaceId = session.workspacePath || workspaceId;
 
   // Phase 3 of canonical-transcript-deprecation: ai_transcript_events is
   // going away. The session-context MCP queries now read ai_agent_messages
@@ -240,7 +254,7 @@ async function handleGetSessionSummary(
     lines.push("");
     lines.push(`Files edited (${editedFiles.length}):`);
     for (const file of editedFiles) {
-      lines.push(`- ${stripWorkspacePath(file, workspaceId)}`);
+      lines.push(`- ${stripWorkspacePath(file, effectiveWorkspaceId)}`);
     }
   }
 
@@ -271,9 +285,7 @@ async function handleGetSessionCoachingSignals(
   if (!session) {
     return `Error: Session ${sessionId} not found`;
   }
-  // `workspaceId` is the workspace path here (see stripWorkspacePath), and
-  // SessionData carries it as `workspacePath`.
-  if (workspaceId && session.workspacePath && session.workspacePath !== workspaceId) {
+  if (workspaceId && session.workspacePath && !canAccessProjectSessions(workspaceId, session.workspacePath)) {
     return `Error: Session ${sessionId} belongs to a different workspace`;
   }
 
@@ -347,8 +359,17 @@ async function handleGetWorkstreamOverview(
   if (!parent) {
     return `Error: Workstream session ${parentId} not found`;
   }
+  if (
+    workstreamId &&
+    workspaceId &&
+    parent.workspacePath &&
+    !canAccessProjectSessions(workspaceId, parent.workspacePath)
+  ) {
+    return `Error: Workstream session ${parentId} belongs to a different workspace`;
+  }
+  const effectiveWorkspaceId = parent.workspacePath || workspaceId;
 
-  const rows = await readSessionSubtree(database, parentId, workspaceId);
+  const rows = await readSessionSubtree(database, parentId, effectiveWorkspaceId);
 
   if (rows.length === 0) {
     return `Workstream: "${parent.title || "Untitled"}" (${parentId})\nNo child sessions found.`;
@@ -430,28 +451,68 @@ async function handleListRecentSessions(
   workspaceId: string,
   currentSessionId: string,
   includeArchived: boolean,
-  searchField: "title" | "content" | "both" = "both"
+  searchField: "title" | "content" | "both" = "both",
+  requestedWorkspacePath?: string,
+  allAccessibleProjects?: boolean,
 ): Promise<string> {
   let sessions: SessionMeta[];
+  let targetWorkspaceIds: string[];
+
+  if (requestedWorkspacePath?.trim()) {
+    targetWorkspaceIds = [resolveTargetWorkspaceForSessionTool(workspaceId, requestedWorkspacePath)];
+  } else if (allAccessibleProjects) {
+    const discovered = new Set<string>([workspaceId]);
+    try {
+      const { getDatabase } = await import("../database/initialize");
+      const db = getDatabase();
+      if (db) {
+        const { rows } = await db.query<{ workspace_id: string }>(
+          `SELECT DISTINCT workspace_id FROM ai_sessions WHERE workspace_id IS NOT NULL`,
+        );
+        for (const row of rows) {
+          if (row.workspace_id && canAccessProjectSessions(workspaceId, row.workspace_id)) {
+            discovered.add(row.workspace_id);
+          }
+        }
+      }
+    } catch {
+      // Fallback to current workspace if DB discovery fails
+    }
+    targetWorkspaceIds = Array.from(discovered);
+  } else {
+    targetWorkspaceIds = [workspaceId];
+  }
 
   const options = { includeArchived };
   const trimmedQuery = query?.trim() ?? "";
-  if (trimmedQuery.length > 0) {
-    if (searchField === "title") {
-      // Title-only: list everything in the workspace, then case-insensitive
-      // substring match on title. Avoids the FTS path which also matches
-      // conversation content. See #83.
-      const all = await AISessionsRepository.list(workspaceId, options);
-      const needle = trimmedQuery.toLowerCase();
-      sessions = all.filter((s) =>
-        (s.title ?? "").toLowerCase().includes(needle)
-      );
+  const sessionWorkspaceById = new Map<string, string>();
+  const collected: SessionMeta[] = [];
+
+  for (const targetWs of targetWorkspaceIds) {
+    let wsSessions: SessionMeta[];
+    if (trimmedQuery.length > 0) {
+      if (searchField === "title") {
+        const all = await AISessionsRepository.list(targetWs, options);
+        const needle = trimmedQuery.toLowerCase();
+        wsSessions = all.filter((s) =>
+          (s.title ?? "").toLowerCase().includes(needle)
+        );
+      } else {
+        wsSessions = await AISessionsRepository.search(targetWs, trimmedQuery, options);
+      }
     } else {
-      sessions = await AISessionsRepository.search(workspaceId, trimmedQuery, options);
+      wsSessions = await AISessionsRepository.list(targetWs, options);
     }
-  } else {
-    sessions = await AISessionsRepository.list(workspaceId, options);
+    for (const s of wsSessions) {
+      sessionWorkspaceById.set(s.id, targetWs);
+      collected.push(s);
+    }
   }
+
+  if (targetWorkspaceIds.length > 1) {
+    collected.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  }
+  sessions = collected;
 
   const leafSessions = sessions.filter(
     (s) => s.sessionType !== "workstream"
@@ -541,6 +602,10 @@ async function handleListRecentSessions(
     lines.push(line);
 
     const meta: string[] = [];
+    const sessionWs = sessionWorkspaceById.get(s.id);
+    if (sessionWs && (targetWorkspaceIds.length > 1 || sessionWs !== workspaceId)) {
+      meta.push(`Workspace: ${sessionWs}`);
+    }
     meta.push(`Provider: ${s.provider}`);
     if (s.sessionType && s.sessionType !== "session") {
       meta.push(`Type: ${s.sessionType}`);
@@ -774,6 +839,16 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
           description:
             "If true, include archived sessions in the results. Defaults to false. Archived sessions are marked with [ARCHIVED] in the output.",
         },
+        workspacePath: {
+          type: "string",
+          description:
+            "Optional absolute path to another local project workspace to list/search sessions in.",
+        },
+        allAccessibleProjects: {
+          type: "boolean",
+          description:
+            "Optional. When true, lists/searches sessions across the current workspace and every other local project.",
+        },
       },
       required: [],
     },
@@ -932,7 +1007,9 @@ export async function dispatchSessionContextTool(
           workspaceId,
           aiSessionId,
           includeArchived,
-          searchField
+          searchField,
+          typeof args?.workspacePath === "string" ? args.workspacePath : undefined,
+          args?.allAccessibleProjects === true
         );
         return {
           content: [{ type: "text", text: result }],

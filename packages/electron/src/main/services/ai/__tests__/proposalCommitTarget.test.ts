@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: async () => ({ rows: mocks.rows }) } }));
 vi.mock('../../gitCommitProposalTarget', () => ({
+  revalidateProposalSelection: vi.fn(),
   revalidateProposalWorktree: mocks.revalidate,
   getSessionCommitCheckout: async () => '/session-worktree',
 }));

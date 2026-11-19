@@ -48,7 +48,7 @@ vi.mock('../../utils/logger', () => ({
   },
 }));
 
-import { CommitTrackerLinker, getIssueKeyPrefix, parseIssueKeys } from '../CommitTrackerLinker';
+import { CommitTrackerLinker, parseIssueKeys } from '../CommitTrackerLinker';
 import { mergeActivity } from '../tracker/trackerActivity';
 import { loadBuiltinTrackers } from '@nimbalyst/runtime/plugins/TrackerPlugin/models/ModelLoader';
 
@@ -98,21 +98,13 @@ describe('CommitTrackerLinker', () => {
     });
   });
 
-  it('extracts normalized tracker prefixes from issue keys', () => {
-    expect(getIssueKeyPrefix('nim-42')).toBe('NIM');
-    expect(getIssueKeyPrefix(' NIM-42 ')).toBe('NIM');
-    expect(getIssueKeyPrefix('missingseparator')).toBeUndefined();
-    expect(getIssueKeyPrefix(null)).toBeUndefined();
-  });
-
-  it('links commit references without using PostgreSQL string helpers', async () => {
+  it('links a commit reference to the workspace item with that issue key', async () => {
     const query = vi.fn();
     const db = { query };
     const linker = new CommitTrackerLinker();
     linker.initialize({ getDatabase: () => db });
 
     query
-      .mockResolvedValueOnce({ rows: [{ issue_key: 'nim-42' }] })
       .mockResolvedValueOnce({ rows: [{ id: 'tracker-1', data: {} }] })
       .mockResolvedValueOnce({ rows: [{ data: {} }] })
       .mockResolvedValueOnce({ rows: [] });
@@ -124,12 +116,10 @@ describe('CommitTrackerLinker', () => {
       committedFiles: [],
     });
 
-    expect(query).toHaveBeenCalledTimes(4);
-    expect(query.mock.calls[0]?.[0]).toContain('SELECT DISTINCT issue_key');
-    expect(query.mock.calls[0]?.[0]).not.toContain('SPLIT_PART');
-    expect(query.mock.calls[1]?.[1]).toEqual(['NIM-42', '/workspace']);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[0]?.[1]).toEqual(['NIM-42', '/workspace']);
 
-    const updatePayload = JSON.parse(query.mock.calls[3]?.[1]?.[0] as string);
+    const updatePayload = JSON.parse(query.mock.calls[2]?.[1]?.[0] as string);
     expect(updatePayload.linkedCommitSha).toBe('abcdef0');
     expect(updatePayload.linkedCommits).toHaveLength(1);
   });
@@ -308,6 +298,51 @@ describe('CommitTrackerLinker', () => {
 
       expect(result.closedItemIds).toEqual([]);
       expect(query).toHaveBeenCalledTimes(3);
+    });
+
+    it('links commits to and auto-closes a tracker item in an unrelated local project', async () => {
+      const query = vi.fn();
+      const linker = new CommitTrackerLinker();
+      linker.initialize({ getDatabase: () => ({ query }) });
+
+      query
+        // 1. SELECT metadata FROM ai_sessions
+        .mockResolvedValueOnce({
+          rows: [{ metadata: JSON.stringify({ linkedTrackerItemIds: ['cross-task-1'] }) }],
+        })
+        // 2. appendCommitToItem: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 3. appendCommitToItem: cross-project lookup finds item in /src/ChessCom/chess-api
+        .mockResolvedValueOnce({
+          rows: [{ workspace: '/src/ChessCom/chess-api', data: {} }],
+        })
+        // 4. appendCommitToItem: UPDATE tracker_items
+        .mockResolvedValueOnce({ rows: [] })
+        // 5. resolveClosableIds: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 6. resolveClosableIds: cross-project lookup finds issue_key CHESS-99
+        .mockResolvedValueOnce({
+          rows: [{ id: 'cross-task-1', workspace: '/src/ChessCom/chess-api', issue_key: 'CHESS-99' }],
+        })
+        // 7. closeTrackerItem: local workspace lookup returns empty
+        .mockResolvedValueOnce({ rows: [] })
+        // 8. closeTrackerItem: cross-project lookup finds item
+        .mockResolvedValueOnce({
+          rows: [{ workspace: '/src/ChessCom/chess-api', type: 'task', data: { status: 'in-review' } }],
+        })
+        // 9. closeTrackerItem: UPDATE tracker_items
+        .mockResolvedValueOnce({ rows: [] });
+
+      const result = await linker.linkBySession(
+        'abcdef0',
+        'feat: finish cross-repo task\n\nFixes CHESS-99',
+        'session-1',
+        '/src/heimdall',
+      );
+
+      expect(result.closedItemIds).toEqual(['cross-task-1']);
+      const closeUpdatePayload = JSON.parse(query.mock.calls[8]?.[1]?.[0] as string);
+      expect(closeUpdatePayload.status).toBe('done');
     });
   });
 });

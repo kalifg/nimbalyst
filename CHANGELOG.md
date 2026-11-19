@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local fork builds can review and approve mods, remove mods from builds and add them back later, rebuild, validate, install, and restart from About, with live logs, repair-session drafts, optional idle or forced restart, and recovery.
 - Local macOS builds can install an approved staged update on the next intentional restart.
 - Locally patched builds list their patches in the About window, with links to the upstream issues and pull requests
+- Open and link tasks, pull requests, and sessions across projects. Commit proposals use configured repository roots and registered sibling worktrees.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -375,7 +376,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quick Open's In Files search finds the exact text typed, including characters such as `(`, `$` or a leading `-`, and highlights the right part of indented lines.
 - In Claude Agent sessions on Opus 5.5 and Fable 5, the short summary the model returns in place of text written between tool calls now shows as a visible line in the transcript instead of inside a collapsed Thinking box; the full original text is not returned by the API and still can't be shown
 - The background scan for Claude Code and Codex session files now waits before retrying a file that failed to import, starting at 1 minute and growing to 30, instead of retrying it on every pass; a file that changes on disk is still retried right away
-- Commit proposals for another worktree keep their approval buttons when auto-approve is enabled.
 - Files deleted from a synced project, including a whole deleted folder or files deleted while Nimbalyst was closed, are now removed from document sync instead of being written back to disk on the next sync; a file edited on another device since is still restored
 - Locally maintained macOS builds no longer download or install official releases; Check for Updates explains that external build automation keeps them current.
 - The local slow-query log is now capped at 2,000 rows instead of growing past its limit

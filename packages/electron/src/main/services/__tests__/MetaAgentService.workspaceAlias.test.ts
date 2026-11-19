@@ -93,6 +93,7 @@ vi.mock('../../utils/store', () => ({
   getAttachedFolders: () => [],
   getRecentItems: () => [],
   setWorkspaceTrusted: vi.fn(),
+  getWorkspaceRootGroups: () => [],
 }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
 /** Worktree rows the service is allowed to find, keyed by id. */
@@ -540,5 +541,31 @@ describe('MetaAgentService workspace-alias resolution (#1551)', () => {
 
     expect(result.sessionId).toBeTruthy();
     expect(createdWorkspaceIds()).toEqual([caseVariant]);
+  });
+
+  it('spawns and inspects sessions in an unrelated project with no access configuration', async () => {
+    vi.mocked(AISessionsRepository.get).mockImplementation(async (id: string) => {
+      if (id === 'parent') return sessionRow({ id: 'parent', workspacePath: fixture.alias });
+      if (id === 'other-session') return sessionRow({ id: 'other-session', title: 'Other Project Session', workspacePath: fixture.unrelated });
+      return null;
+    });
+
+    const spawned = JSON.parse(
+      await service.spawnSession('parent', fixture.canonical, {
+        prompt: CHILD_PROMPT,
+        workspacePath: fixture.unrelated,
+      }),
+    );
+
+    expect(spawned.sessionId).toBeTruthy();
+    expect(spawned.isolated).toBe(true);
+    expect(createdWorkspaceIds()).toEqual([fixture.unrelated]);
+
+    dbQuery.mockResolvedValue({
+      rows: [{ id: 'other-session', status: 'running', title: 'Other Project Session', provider: 'claude-code' }],
+    });
+    const status = JSON.parse(await service.getSessionStatusJson('other-session', fixture.canonical));
+    expect(status.sessionId).toBe('other-session');
+    expect(dbQuery.mock.calls.at(-1)?.[1]).toEqual(['other-session', fixture.unrelated]);
   });
 });

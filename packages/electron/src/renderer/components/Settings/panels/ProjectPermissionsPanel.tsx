@@ -15,6 +15,7 @@ import {
   workspacePermissionsAtomFamily,
   loadWorkspacePermissions,
   type PermissionMode,
+  type WorkspaceRootGroupInfo,
 } from '../../../store/atoms/appSettings';
 import {
   PROJECT_TRUST_CHOICE_DESCRIPTIONS,
@@ -65,6 +66,15 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
 
   useEffect(() => {
     loadPermissions();
+  }, [loadPermissions]);
+
+  useEffect(() => {
+    const unsubscribe = window.electronAPI?.on?.('permissions:isolation-settings-changed', () => {
+      void loadPermissions();
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
   }, [loadPermissions]);
 
   // Track screen open
@@ -250,6 +260,37 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     } catch (err) {
       console.error('Failed to revoke all domains permission:', err);
       setError(err instanceof Error ? err.message : 'Failed to revoke all domains permission');
+    }
+  };
+
+  const handleAddWorkspaceRootGroupFromProject = async () => {
+    try {
+      const result = await window.electronAPI.invoke('dialog:openDirectory', {
+        title: 'Select Parent Root Group Directory (e.g. ~/src/ChessCom)',
+        buttonLabel: 'Add Root Group',
+      });
+      if (result?.filePaths?.[0]) {
+        const dirPath = result.filePaths[0];
+        const isolation = (await window.electronAPI.invoke('permissions:getIsolationSettings')) as {
+          workspaceRootGroups?: WorkspaceRootGroupInfo[];
+        } | null;
+        const currentGroups = isolation?.workspaceRootGroups ?? [];
+        const nextGroups: WorkspaceRootGroupInfo[] = [
+          ...currentGroups.filter((g) => g.path !== dirPath),
+          {
+            path: dirPath,
+            allowFilesystemAccess: true,
+            inheritTrust: true,
+          },
+        ];
+        await window.electronAPI.invoke('permissions:setWorkspaceRootGroups', nextGroups);
+        await loadPermissions();
+        setSuccess('Workspace Root Group added');
+        setTimeout(() => setSuccess(null), 3000);
+      }
+    } catch (err) {
+      console.error('Failed to add Workspace Root Group:', err);
+      setError(err instanceof Error ? err.message : 'Failed to add Workspace Root Group');
     }
   };
 
@@ -453,49 +494,152 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
         </div>
       )}
 
+      {/* Workspace Root Group Banner */}
+      {(permissions.enclosingRootGroups?.length ?? 0) > 0 && (
+        <div
+          className="permissions-root-group-banner mb-6 p-4 rounded-lg border border-[var(--nim-primary)]/40 bg-[var(--nim-primary)]/5"
+          data-testid="permissions-root-group-banner"
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-2">
+              <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--nim-primary)]/20 text-[var(--nim-primary)] font-medium">
+                Workspace Root Group
+              </span>
+              <span className="text-sm font-semibold text-[var(--nim-text)] font-mono">
+                {permissions.enclosingRootGroups!.map((g) => g.path).join(', ')}
+              </span>
+            </div>
+          </div>
+          <p className="text-xs text-[var(--nim-text-muted)] m-0 leading-relaxed">
+            This project belongs to an enclosing Workspace Root Group. It inherits shared directory access and trust for repositories under that root. Agents can work across all local projects regardless of Root Groups.
+          </p>
+        </div>
+      )}
+
       {/* Additional Directories Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
         <div className="permissions-section mb-6">
-          <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
-            <span>Additional Directories</span>
-            <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">{permissions?.additionalDirectories.length || 0}</span>
+          <div className="permissions-section-header flex items-center justify-between gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
+            <div className="flex items-center gap-2">
+              <span>Additional Directories</span>
+              <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
+                {(permissions?.additionalDirectories.length || 0) +
+                  (permissions?.enclosingRootGroups?.filter((g) => g.allowFilesystemAccess).length || 0) +
+                  (permissions?.globalDefaultDirectories?.length || 0)}
+              </span>
+            </div>
           </div>
           <p className="permissions-section-description text-xs text-[var(--nim-text-muted)] mb-3">
-            Allow the agent to access directories outside this project.
+            Allow the agent to access directories or multi-repo parent roots outside this project.
           </p>
-          {permissions?.additionalDirectories.length === 0 ? (
-            <div className="permissions-empty-state text-xs text-[var(--nim-text-faint)] py-4 px-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
-              No additional directories. The agent can only access files within this project.
-            </div>
-          ) : (
-            <div className="permissions-directory-list flex flex-col gap-2 mb-3">
-              {permissions?.additionalDirectories.map((dir) => (
-                <div key={dir.path} className="permissions-directory-item flex items-center justify-between p-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]">
+
+          {/* Enclosing Root Group Directories */}
+          {(permissions?.enclosingRootGroups?.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-2 mb-2">
+              {permissions.enclosingRootGroups!.map((group) => (
+                <div
+                  key={`root-group-${group.path}`}
+                  className="permissions-directory-item flex items-center justify-between p-2.5 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-primary)]/30"
+                >
                   <div className="permissions-directory-path flex items-center gap-2 min-w-0 flex-1">
-                    <span className="material-symbols-outlined text-[var(--nim-text-muted)] text-base">folder</span>
-                    <span className="permissions-directory-path-text text-xs text-[var(--nim-text)] truncate" title={dir.path}>{dir.path}</span>
+                    <span className="material-symbols-outlined text-[var(--nim-primary)] text-base">folder_special</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="permissions-directory-path-text text-xs font-mono text-[var(--nim-text)] truncate" title={group.path}>
+                        {group.path}
+                      </div>
+                      <div className="text-[11px] text-[var(--nim-text-muted)]">
+                        Enclosing Root Group{typeof group.repoCount === 'number' ? ` · ${group.repoCount} nested git repos` : ''}
+                      </div>
+                    </div>
                   </div>
-                  <button
-                    className="permissions-directory-remove w-6 h-6 flex items-center justify-center rounded text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
-                    onClick={() => handleRemoveDirectory(dir.path)}
-                    title="Remove directory"
-                  >
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" className="w-3.5 h-3.5">
-                      <path d="M2 4h12M6 4V2.5A1.5 1.5 0 017.5 1h1A1.5 1.5 0 0110 2.5V4M5 7v5M8 7v5M11 7v5M3 4v9.5A1.5 1.5 0 004.5 15h7a1.5 1.5 0 001.5-1.5V4"/>
-                    </svg>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
+                      From Root Group
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>
           )}
-          <button
-            className="btn-secondary permissions-add-directory-btn px-3 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] cursor-pointer flex items-center gap-1 disabled:opacity-50"
-            onClick={handleAddDirectory}
-            disabled={isAddingDirectory}
-          >
-            <span className="material-symbols-outlined text-base">add</span>
-            Add Directory
-          </button>
+
+          {/* Global Default Accessible Directories */}
+          {(permissions?.globalDefaultDirectories?.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-2 mb-2">
+              {permissions.globalDefaultDirectories!.map((globalDir) => (
+                <div
+                  key={`global-dir-${globalDir.path}`}
+                  className="permissions-directory-item flex items-center justify-between p-2.5 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)]"
+                >
+                  <div className="permissions-directory-path flex items-center gap-2 min-w-0 flex-1">
+                    <span className="material-symbols-outlined text-[var(--nim-text-muted)] text-base">home</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="permissions-directory-path-text text-xs font-mono text-[var(--nim-text)] truncate" title={globalDir.path}>
+                        {globalDir.path}
+                      </div>
+                      <div className="text-[11px] text-[var(--nim-text-muted)]">
+                        Global default directory (configured in Application → Agent Features)
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">
+                      Global Default
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {permissions?.additionalDirectories.length === 0 &&
+          (permissions?.enclosingRootGroups?.length ?? 0) === 0 &&
+          (permissions?.globalDefaultDirectories?.length ?? 0) === 0 ? (
+            <div className="permissions-empty-state text-xs text-[var(--nim-text-faint)] py-4 px-3 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] mb-3">
+              No additional directories. The agent can only access files within this project.
+            </div>
+          ) : permissions?.additionalDirectories.length > 0 ? (
+            <div className="permissions-directory-list flex flex-col gap-2 mb-3">
+              {permissions?.additionalDirectories.map((dir) => (
+                <div key={dir.path} className="permissions-directory-item flex items-center justify-between p-2 rounded bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] gap-3">
+                  <div className="permissions-directory-path flex items-center gap-2 min-w-0 flex-1">
+                    <span className="material-symbols-outlined text-[var(--nim-text-muted)] text-base">folder</span>
+                    <span className="permissions-directory-path-text text-xs text-[var(--nim-text)] font-mono truncate" title={dir.path}>{dir.path}</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      className="permissions-directory-remove w-6 h-6 flex items-center justify-center rounded text-[var(--nim-text-muted)] hover:text-[var(--nim-error)] hover:bg-[var(--nim-bg-hover)] cursor-pointer bg-transparent border-none"
+                      onClick={() => handleRemoveDirectory(dir.path)}
+                      title="Remove directory"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" className="w-3.5 h-3.5">
+                        <path d="M2 4h12M6 4V2.5A1.5 1.5 0 017.5 1h1A1.5 1.5 0 0110 2.5V4M5 7v5M8 7v5M11 7v5M3 4v9.5A1.5 1.5 0 004.5 15h7a1.5 1.5 0 001.5-1.5V4"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              className="btn-secondary permissions-add-directory-btn px-3 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] cursor-pointer flex items-center gap-1 disabled:opacity-50"
+              onClick={handleAddDirectory}
+              disabled={isAddingDirectory}
+            >
+              <span className="material-symbols-outlined text-base">add</span>
+              Add Directory
+            </button>
+            <button
+              type="button"
+              className="btn-secondary px-3 py-1.5 rounded text-xs font-medium border border-[var(--nim-border)] bg-transparent text-[var(--nim-text-muted)] hover:bg-[var(--nim-bg-hover)] cursor-pointer flex items-center gap-1"
+              onClick={() => void handleAddWorkspaceRootGroupFromProject()}
+              data-testid="project-add-root-group-btn"
+            >
+              <span className="material-symbols-outlined text-base">create_new_folder</span>
+              Add Parent as Root Group
+            </button>
+          </div>
         </div>
       )}
 

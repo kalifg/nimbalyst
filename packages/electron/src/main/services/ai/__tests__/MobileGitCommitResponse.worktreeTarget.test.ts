@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   target: vi.fn(async (): Promise<any> => null),
   emit: vi.fn(),
+  validateFiles: vi.fn(),
   commit: vi.fn(async () => ({ success: true, commitHash: 'abc' })),
   record: { workspacePath: '/main', filesToStage: ['/main/a.txt'] } as Record<string, unknown>,
 }));
@@ -18,6 +19,7 @@ vi.mock('../gitCommitProposalPromptUtils', () => ({
   findGitCommitProposalWorktreeTarget: mocks.target,
   loadGitCommitProposalRecord: async () => mocks.record,
 }));
+vi.mock('../../gitCommitProposalTarget', () => ({ resolveGitCommitProposalTarget: mocks.validateFiles }));
 vi.mock('../../gitEnv', () => ({ getGitSubprocessEnv: () => ({}) }));
 vi.mock('../../SessionCommitService', () => ({ SessionCommitService: { getInstance: () => ({ recordCommit: async () => {} }) } }));
 vi.mock('../../../database/initialize', () => ({ getDatabase: () => null }));
@@ -51,9 +53,19 @@ it('refuses a sibling-worktree commit from mobile without closing the desktop pr
   expect(mocks.emit).not.toHaveBeenCalled();
 });
 
+it('refuses files whose repository is no longer configured', async () => {
+  mocks.validateFiles.mockRejectedValueOnce(new Error('outside configured roots'));
+  const result = await handleGitCommitResponse('session', 'proposal', {
+    action: 'committed', files: ['/main/a.txt'], message: 'fix',
+  }, () => null);
+  expect(result.action).toBe('error');
+  expect(mocks.commit).not.toHaveBeenCalled();
+});
+
 it('still commits an ordinary proposal from mobile', async () => {
   const result = await handleGitCommitResponse('session', 'proposal', { action: 'committed', files: ['/main/a.txt'], message: 'fix: x' }, () => null);
   expect(result.action).toBe('committed');
+  expect(mocks.validateFiles).toHaveBeenCalledWith('session', '/main', ['/main/a.txt']);
   expect(mocks.commit).toHaveBeenCalled();
 });
 

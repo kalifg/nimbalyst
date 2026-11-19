@@ -10,6 +10,7 @@
  */
 
 import * as path from 'path';
+import * as storeModule from '../utils/store';
 import {
   getAgentPermissions,
   saveAgentPermissions,
@@ -184,10 +185,7 @@ export class PermissionService {
    * Check if a workspace is trusted
    */
   public isWorkspaceTrusted(workspacePath: string): boolean {
-    // Resolve worktrees + subfolders to the project whose trust applies
-    const projectPath = resolvePermissionReadPath(workspacePath);
-    const stored = getAgentPermissions(projectPath);
-    return stored?.permissionMode !== null && stored?.permissionMode !== undefined;
+    return this.getPermissionMode(workspacePath) !== null;
   }
 
   /**
@@ -204,7 +202,25 @@ export class PermissionService {
     // Resolve worktrees + subfolders to the project whose trust applies
     const projectPath = resolvePermissionReadPath(workspacePath);
     const stored = getAgentPermissions(projectPath);
-    return stored?.permissionMode ?? null;
+    if (stored?.permissionMode !== null && stored?.permissionMode !== undefined) {
+      return stored.permissionMode;
+    }
+
+    // Check if an enclosing Workspace Root Group has inheritTrust enabled
+    try {
+      if (typeof storeModule.findEnclosingWorkspaceRootGroups === 'function') {
+        const enclosingGroups = storeModule.findEnclosingWorkspaceRootGroups(projectPath);
+        const inheritingGroup = enclosingGroups.find((g) => g.inheritTrust === true);
+        if (inheritingGroup) {
+          const groupStored = getAgentPermissions(inheritingGroup.path);
+          return groupStored?.permissionMode ?? 'bypass-all';
+        }
+      }
+    } catch {
+      // Ignore store lookup or partial-mock errors in test environments
+    }
+
+    return null;
   }
 
   /**

@@ -58,7 +58,9 @@ import { DocumentContextService } from '@nimbalyst/runtime';
 import { getSyncProvider } from '../SyncManager';
 import { publishContextUsage } from './publishContextUsage';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
-import { resolveProjectPath } from '../../utils/workspaceDetection';
+import { isWorktreePath, resolveProjectPath } from '../../utils/workspaceDetection';
+import { sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
+import { createWorktreeStore } from '../WorktreeStore';
 import { inferWorktreePathFromFilePath, inferWorktreePathFromCommand } from './worktreeInference';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1400,26 +1402,96 @@ export class AIService {
   private async adoptWorktreeForSession(
     session: SessionData,
     worktreePath: string,
-    event: Electron.IpcMainInvokeEvent
+    _event: Electron.IpcMainInvokeEvent
   ): Promise<void> {
-    if (!worktreePath || session.worktreePath === worktreePath) {
+    if (!worktreePath || (session.worktreePath === worktreePath && session.worktreeId)) {
       return;
     }
 
+    // Only adopt a path once it is a verified git worktree on disk (or already
+    // registered in the worktrees table). A `git worktree add <path>` Bash
+    // command is observed on tool start before the command creates `<path>` on
+    // disk, so we also re-infer on Edit/Write/file_change once the worktree exists.
+    let worktreeId: string | undefined = session.worktreeId;
+    let resolvedWorktreePath = worktreePath;
     const worktreeProjectPath = resolveProjectPath(worktreePath);
+
+    try {
+      const { getDatabase } = await import('../../database/initialize');
+      const db = getDatabase();
+      if (db) {
+        const worktreeStore = createWorktreeStore(db);
+        let existing = await worktreeStore.getByPath(worktreePath);
+        if (!existing) {
+          try {
+            const real = fs.realpathSync(worktreePath);
+            if (real !== worktreePath) {
+              existing = await worktreeStore.getByPath(real);
+            }
+          } catch {
+            // Path does not exist yet
+          }
+        }
+
+        if (existing && !existing.isArchived) {
+          worktreeId = existing.id;
+          resolvedWorktreePath = existing.path;
+        } else if (isWorktreePath(worktreePath) && sameWorkspaceIdentity(worktreeProjectPath, session.workspacePath)) {
+          // The session created a real git worktree on disk without going through
+          // worktree:create. Register it in the worktrees table so the session
+          // acquires a complete Nimbalyst worktree binding (worktreeId + worktreePath).
+          let branch = path.basename(worktreePath);
+          try {
+            const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+              cwd: worktreePath,
+              windowsHide: true,
+            });
+            if (stdout?.trim()) branch = stdout.trim();
+          } catch {
+            // Fall back to basename
+          }
+          const newWorktreeId = `wt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const storedProjectPath = session.workspacePath || worktreeProjectPath;
+          await worktreeStore.create({
+            id: newWorktreeId,
+            name: path.basename(worktreePath),
+            path: worktreePath,
+            branch,
+            baseBranch: 'main',
+            projectPath: storedProjectPath,
+            sourceFolderPath: worktreeProjectPath,
+            createdAt: Date.now(),
+          });
+          worktreeId = newWorktreeId;
+          resolvedWorktreePath = worktreePath;
+        }
+      }
+    } catch (err) {
+      logger.main.warn('[AIService] Failed to resolve or register worktree record during adoption:', err);
+    }
+
+    if (!worktreeId) {
+      // Do not half-bind worktreePath without worktreeId: resolveGitCommitProposalTarget
+      // refuses incomplete bindings where worktreePath is set without worktreeId.
+      return;
+    }
+
     const { AISessionsRepository } = await import('@nimbalyst/runtime/storage/repositories/AISessionsRepository');
     await AISessionsRepository.updateMetadata(session.id, {
-      worktreePath,
+      worktreeId,
+      worktreePath: resolvedWorktreePath,
       worktreeProjectPath,
     });
 
-    session.worktreePath = worktreePath;
+    session.worktreeId = worktreeId;
+    session.worktreePath = resolvedWorktreePath;
     session.worktreeProjectPath = worktreeProjectPath;
-    await this.hooklessWatcher.ensureForSession(session.id, worktreePath);
+    await this.hooklessWatcher.ensureForSession(session.id, resolvedWorktreePath);
 
-    logger.main.info('[AIService] Adopted worktree path for session:', {
+    logger.main.info('[AIService] Adopted worktree for session:', {
       sessionId: session.id,
-      worktreePath,
+      worktreeId,
+      worktreePath: resolvedWorktreePath,
       worktreeProjectPath,
     });
   }

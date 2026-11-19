@@ -1100,32 +1100,56 @@ describe('GitCommitConfirmationWidget', () => {
     GitCommitConfirmationWidget = mod.GitCommitConfirmationWidget;
   });
 
-  it.each([
-    { workingDirectory: '/sibling' },
-    { targetWorktree: { path: '/sibling', branch: 'feature' } },
-  ])('keeps sibling-worktree approval visible with auto-commit enabled: %j', async (target) => {
+  async function renderSiblingProposal(
+    sessionId: string,
+    input: Record<string, unknown>,
+    autoCommitEnabled = true,
+  ) {
     const { interactiveWidgetHostAtom } = await import('../../../../store/atoms/interactiveWidgetHost');
     const { noopInteractiveWidgetHost } = await import('../CustomToolWidgets/InteractiveWidgetHost');
     const testStore = createStore();
     const gitCommit = vi.fn().mockResolvedValue({ success: true, commitHash: 'abc1234' });
-    testStore.set(interactiveWidgetHostAtom('sibling-commit'), {
+    testStore.set(interactiveWidgetHostAtom(sessionId), {
       ...noopInteractiveWidgetHost,
-      autoCommitEnabled: true,
+      autoCommitEnabled,
       gitCommit,
     });
     const message = makeToolMessage('git_commit_proposal', {
       commitMessage: 'fix: sibling change',
       filesToStage: ['src/file.ts'],
-      ...target,
+      targetWorktree: { path: '/src/nimbalyst-worktrees/sibling', branch: 'sibling' },
+      ...input,
     });
     render(
       <JotaiProvider store={testStore}>
-        <GitCommitConfirmationWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="sibling-commit" />
+        <GitCommitConfirmationWidget message={message} isExpanded={false} onToggle={() => {}} sessionId={sessionId} />
       </JotaiProvider>
     );
+    return { gitCommit };
+  }
+
+  it('waits for the server result for a sibling worktree proposal when auto-commit is on and the server did not stamp autoApproved', async () => {
+    const { gitCommit } = await renderSiblingProposal('sibling-commit-pref', {});
+
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('committing');
+    expect(screen.queryByTestId('git-commit-confirm')).toBeNull();
+    expect(gitCommit).not.toHaveBeenCalled();
+  });
+
+  it('waits for the server result for a sibling worktree proposal the server marked autoApproved', async () => {
+    const { gitCommit } = await renderSiblingProposal('sibling-commit-approved', { autoApproved: true }, false);
+
+    expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('committing');
+    expect(screen.queryByTestId('git-commit-confirm')).toBeNull();
+    expect(gitCommit).not.toHaveBeenCalled();
+  });
+
+  it('shows the manual form for a sibling worktree proposal the server marked autoApproved: false', async () => {
+    const { gitCommit } = await renderSiblingProposal('sibling-commit-manual', { autoApproved: false });
 
     expect(screen.getByTestId('git-commit-widget').dataset.state).toBe('pending');
     expect(screen.queryByText('Changes Committed')).toBeNull();
+    expect(screen.getByTestId('git-commit-widget').querySelector('.git-commit-widget__target-worktree')).not.toBeNull();
     expect(gitCommit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('git-commit-confirm'));
     await waitFor(() => expect(gitCommit).toHaveBeenCalledTimes(1));

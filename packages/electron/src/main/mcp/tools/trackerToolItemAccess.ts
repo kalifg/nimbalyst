@@ -2,6 +2,7 @@ import type { TrackerItem } from '@nimbalyst/runtime';
 import { parseFullDocumentTrackerId } from '@nimbalyst/runtime/plugins/TrackerPlugin/documentHeader/frontmatterUtils';
 import { isLocalIssueKey, isLocalKeyReference } from '../../../shared/localIssueKey';
 import type { ElectronDocumentService } from '../../services/ElectronDocumentService';
+import { canAccessProjectSessions } from '../../services/sessionAccessPolicy';
 
 function assertTrackerReference(reference: unknown): asserts reference is string {
   if (typeof reference !== 'string' || !reference.trim()) {
@@ -55,6 +56,23 @@ export async function resolveTrackerRowByReference(
     return result.rows[0];
   }
 
+  // Not in the caller's project: resolve id / issue_key across accessible workspaces.
+  if (workspacePath) {
+    const crossResult = await db.query<any>(
+      `SELECT *
+       FROM tracker_items
+       WHERE (id = $1 OR issue_key = $1)
+       ORDER BY updated DESC`,
+      [reference],
+    );
+    const accessibleRow = (crossResult?.rows ?? []).find(
+      (row: any) => row?.workspace && canAccessProjectSessions(workspacePath, row.workspace),
+    );
+    if (accessibleRow) {
+      return accessibleRow;
+    }
+  }
+
   const parsed = parseFullDocumentTrackerId(reference);
   if (!parsed) {
     return null;
@@ -74,7 +92,29 @@ export async function resolveTrackerRowByReference(
     frontmatterParams
   );
 
-  return frontmatterResult.rows[0] || null;
+  if (frontmatterResult.rows[0]) {
+    return frontmatterResult.rows[0];
+  }
+
+  if (workspacePath) {
+    const crossFrontmatter = await db.query<any>(
+      `SELECT *
+       FROM tracker_items
+       WHERE source = 'frontmatter'
+         AND source_ref = $1
+         AND type = $2
+       ORDER BY updated DESC`,
+      [parsed.relativePath, parsed.trackerType],
+    );
+    const accessibleFm = (crossFrontmatter?.rows ?? []).find(
+      (row: any) => row?.workspace && canAccessProjectSessions(workspacePath, row.workspace),
+    );
+    if (accessibleFm) {
+      return accessibleFm;
+    }
+  }
+
+  return null;
 }
 
 export async function getDocumentServiceForWorkspace(
