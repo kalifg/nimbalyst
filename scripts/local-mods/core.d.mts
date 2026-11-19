@@ -5,9 +5,19 @@ import type {
 } from "../../packages/electron/src/shared/localMods";
 export function identity(value: unknown): string;
 export function createSelection(
-  queue: { base: string; installed: LocalMod[]; available: LocalMod[] },
+  queue: {
+    base: string;
+    installed: LocalMod[];
+    available: LocalMod[];
+    removals?: LocalMod[];
+  },
   selected: string[]
 ): ModSelection;
+export function setModMembership(
+  manifest: string,
+  branch: string,
+  include: boolean
+): Promise<void>;
 export function readQueue(
   repo: string,
   manifest: string,

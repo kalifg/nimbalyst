@@ -12,6 +12,7 @@ import {
   installBundle,
   lockStatus,
   acquireLock,
+  setModMembership,
 } from "../local-mods/core.mjs";
 
 const sha = (c) => c.repeat(40);
@@ -80,6 +81,52 @@ test("approval binds the full selection; excluded updates retain installed revis
       ),
     /match/
   );
+});
+
+test("selected removals drop installed mods; excluded removals retain them", () => {
+  const queue = {
+    base: sha("a"),
+    installed: [patch("one", "b"), patch("gone", "c")],
+    available: [patch("one", "b")],
+    removals: [patch("gone", "c")],
+  };
+  assert.deepEqual(
+    createSelection(queue, ["MD/gone"]).patches.map((p) => p.branch),
+    ["MD/one"]
+  );
+  assert.deepEqual(
+    createSelection(queue, []).patches.map((p) => p.branch),
+    ["MD/gone", "MD/one"]
+  );
+});
+
+test("removing and adding back a mod edits only that registry row's status", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "nim-mods-registry-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const registry = join(root, "patches.tsv");
+  const original = [
+    "# status  open | carried | local",
+    "MD/fork\t12\t34\topen\tFork mod\twith\ttabs",
+    "MD/mine\t-\t-\tlocal\tLocal mod",
+    "MD/old\t-\t-\taccepted\tMerged",
+    "",
+  ].join("\n");
+  await writeFile(registry, original);
+  await setModMembership(registry, "MD/fork", false);
+  await setModMembership(registry, "MD/mine", false);
+  const removed = await readFile(registry, "utf8");
+  assert.equal(
+    removed,
+    original
+      .replace("\topen\t", "\tuninstalled-open\t")
+      .replace("\tlocal\t", "\tuninstalled-local\t")
+  );
+  await assert.rejects(setModMembership(registry, "MD/mine", false), /not in builds/);
+  await assert.rejects(setModMembership(registry, "MD/old", true), /not uninstalled/);
+  await assert.rejects(setModMembership(registry, "MD/missing", false), /registry/);
+  await setModMembership(registry, "MD/fork", true);
+  await setModMembership(registry, "MD/mine", true);
+  assert.equal(await readFile(registry, "utf8"), original);
 });
 
 test("validation reads the bundle only through the supplied fs, so Electron can bypass its asar patch", async (t) => {

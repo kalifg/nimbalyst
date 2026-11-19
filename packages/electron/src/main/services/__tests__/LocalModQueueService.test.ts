@@ -238,6 +238,54 @@ describe("local mod requests", () => {
     expect(t.service.state.phase).toBe("stale");
     expect(t.quit).not.toHaveBeenCalled();
   });
+  it("installed mods leave builds only through an approved removal and wait under uninstalled until added back", async () => {
+    const t = await setup();
+    const manifest = t.options.manifest;
+    await writeFile(manifest, "MD/one\t-\t-\tdropped\tUseful mod\n");
+    await t.service.refresh();
+    expect(t.service.state.queue!.removals.map((p) => p.status)).toEqual([
+      "dropped",
+    ]);
+    expect(t.service.state.queue!.uninstalled).toEqual([]);
+
+    await writeFile(manifest, "MD/one\t-\t-\tlocal\tUseful mod\n");
+    await t.service.command({ action: "remove", branch: "MD/one" });
+    expect(await readFile(manifest, "utf8")).toBe(
+      "MD/one\t-\t-\tuninstalled-local\tUseful mod\n"
+    );
+    const queue = t.service.state.queue!;
+    expect(queue.available).toEqual([]);
+    expect(queue.removals.map((p) => p.branch)).toEqual(["MD/one"]);
+    expect(queue.uninstalled.map((p) => [p.branch, p.sha])).toEqual([
+      ["MD/one", t.latest],
+    ]);
+    await t.service.command({
+      action: "approve",
+      queueId: queue.id,
+      selected: ["MD/one"],
+    });
+    expect(t.service.state.selection!.patches).toEqual([]);
+
+    await t.service.command({ action: "restore", branch: "MD/one" });
+    expect(await readFile(manifest, "utf8")).toBe(
+      "MD/one\t-\t-\tlocal\tUseful mod\n"
+    );
+    expect(t.service.state.phase).toBe("stale");
+    expect(t.service.state.queue!.uninstalled).toEqual([]);
+
+    await t.service.command({
+      action: "update",
+      queueId: t.service.state.queue!.id,
+      selected: ["MD/one"],
+    });
+    await expect(
+      t.service.command({ action: "remove", branch: "MD/one" })
+    ).rejects.toThrow(/in progress/);
+    expect(t.service.state.phase).toBe("rebuilding");
+    expect(await readFile(manifest, "utf8")).toBe(
+      "MD/one\t-\t-\tlocal\tUseful mod\n"
+    );
+  });
   it("new activity during verification pauses handoff and cancellation revokes one-shot permission", async () => {
     const t = await setup();
     let release!: () => void;
