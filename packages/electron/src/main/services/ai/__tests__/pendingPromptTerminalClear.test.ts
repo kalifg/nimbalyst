@@ -1,3 +1,6 @@
+// @vitest-environment node
+
+import { noteReleasedInteractivePrompt, clearReleasedInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 import { describe, it, expect, vi } from 'vitest';
 import {
   isTerminalSessionEvent,
@@ -171,4 +174,47 @@ describe('clearStalePendingPromptOnTerminal (NIM-871)', () => {
     expect(result).toBe(false);
     expect(onError).toHaveBeenCalled();
   });
+});
+
+
+describe('released questions', () => {
+  it('survives terminal cleanup and stale reconciliation until the answer arrives', async () => {
+    const sessionId = 'released-pending-form';
+    const clearPendingPrompt = vi.fn();
+    noteReleasedInteractivePrompt(sessionId);
+    try {
+      expect(await clearStalePendingPromptOnTerminal({ type: 'session:completed', sessionId }, {
+        readHasPendingPrompt: async () => true, clearPendingPrompt,
+      })).toBe(false);
+      expect(selectStalePendingPromptSessions({
+        sessionIds: [sessionId], hasLiveInteractivePrompt: () => false, isSessionTracked: () => false,
+      })).toEqual([]);
+      expect(clearPendingPrompt).not.toHaveBeenCalled();
+      clearReleasedInteractivePrompt(sessionId);
+      expect(await clearStalePendingPromptOnTerminal({ type: 'session:completed', sessionId }, {
+        readHasPendingPrompt: async () => true, clearPendingPrompt,
+      })).toBe(true);
+    } finally {
+      clearReleasedInteractivePrompt(sessionId);
+    }
+  });
+});
+
+
+it('rechecks release state after an asynchronous terminal read', async () => {
+  const sessionId = 'released-during-terminal-read';
+  let finishRead!: (value: boolean) => void;
+  const read = new Promise<boolean>(resolve => { finishRead = resolve; });
+  const clearPendingPrompt = vi.fn();
+  const pending = clearStalePendingPromptOnTerminal({ type: 'session:completed', sessionId }, {
+    readHasPendingPrompt: () => read, clearPendingPrompt,
+  });
+  noteReleasedInteractivePrompt(sessionId);
+  finishRead(true);
+  try {
+    expect(await pending).toBe(false);
+    expect(clearPendingPrompt).not.toHaveBeenCalled();
+  } finally {
+    clearReleasedInteractivePrompt(sessionId);
+  }
 });

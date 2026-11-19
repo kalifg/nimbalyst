@@ -1,5 +1,7 @@
+import { hasReleasedInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
+import { setSessionPendingPrompt } from '../pendingPromptPersistence';
 import { reservePromptAnswer } from "../PromptAnswerReservation";
-import { ipcMain } from "electron";
+import { BrowserWindow, ipcMain } from "electron";
 import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
 import {
   ProviderFactory,
@@ -209,6 +211,19 @@ export function registerAskUserQuestionAnswerHandler(
           answers,
           cancelled: false,
         });
+
+        if (hasReleasedInteractivePrompt(resolvedSessionId)) {
+          void setSessionPendingPrompt(resolvedSessionId, false).catch((error) => {
+            logger.main.error(`[AIService] Failed to clear released question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
+          });
+          try {
+            for (const window of BrowserWindow.getAllWindows()) {
+              if (!window.isDestroyed()) window.webContents.send('ai:askUserQuestionAnswered', { sessionId: resolvedSessionId, questionId });
+            }
+          } catch (error) {
+            logger.main.error(`[AIService] Failed to notify answered question: sessionId=${resolvedSessionId}, questionId=${questionId}`, error);
+          }
+        }
 
         // The auto-resume is an in-process recovery: it re-enters the provider
         // with the answer so the SDK resumes from its stored providerSessionId.

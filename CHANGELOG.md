@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local macOS builds can install an approved staged update on the next intentional restart.
 - Locally patched builds list their patches in the About window, with links to the upstream issues and pull requests
 - Open and link tasks, pull requests, and sessions across projects. Commit proposals use configured repository roots and registered sibling worktrees.
+- Cursor Agent sessions can use Nimbalyst tools and update their session phase.
+- Cursor Agent sessions can use the skills Nimbalyst extensions provide, such as diagrams and mockups.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -304,6 +306,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scrolling past an agent-displayed image or editor screenshot in a transcript no longer jumps back to it.
 - A pasted image that finishes saving after you undo or switch sessions no longer reverts prompt edits.
 - Unchanged transcript rows are no longer re-rendered while a session runs or reloads.
+- Cursor Agent shows how full the context window is when the model name states its size.
+- Cursor Agent replies show only the final answer instead of every step's narration, and its subagents appear in the transcript.
+- Cursor Agent in Plan mode no longer edits files, and its reply includes the plan it proposed.
+- A coordinator reading a Cursor, Grok, or Copilot child session gets the child's reply, not its reasoning one word per line.
 
 ### Removed
 <!-- Removed features go here -->

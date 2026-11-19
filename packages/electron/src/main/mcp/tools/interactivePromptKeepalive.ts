@@ -81,7 +81,7 @@ export function startInteractivePromptKeepalive(params: {
 }
 
 export interface InteractivePromptCallExtra extends KeepaliveExtra {
-  signal?: { aborted: boolean; addEventListener: (type: 'abort', listener: () => void, opts?: { once?: boolean }) => void; removeEventListener: (type: 'abort', listener: () => void) => void };
+  signal?: { aborted: boolean; reason?: unknown; addEventListener: (type: 'abort', listener: () => void, opts?: { once?: boolean }) => void; removeEventListener: (type: 'abort', listener: () => void) => void };
 }
 
 /**
@@ -100,7 +100,7 @@ export function attachInteractivePromptCall(params: {
   request: unknown;
   extra: InteractivePromptCallExtra | undefined;
   toolName: string;
-  onAbort: () => void;
+  onAbort: (reason?: unknown) => void;
   intervalMs?: number;
 }): () => void {
   const { extra, onAbort } = params;
@@ -113,7 +113,7 @@ export function attachInteractivePromptCall(params: {
 
   if (signal.aborted) {
     stopKeepalive();
-    onAbort();
+    onAbort(signal.reason);
     return () => {};
   }
 
@@ -122,7 +122,7 @@ export function attachInteractivePromptCall(params: {
     if (detached) return;
     detached = true;
     stopKeepalive();
-    onAbort();
+    onAbort(signal.reason);
   };
   signal.addEventListener('abort', listener, { once: true });
 

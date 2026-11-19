@@ -1,4 +1,10 @@
 import type { ProtocolEvent, ToolResult } from '../ProtocolInterface';
+import { isQuestionTool } from '../../interactivePromptTools';
+import {
+  CURSOR_QUESTION_FORM_TOOL_NAME,
+  cursorAskQuestionToForm,
+  isCursorQuestionRelease,
+} from './CursorQuestionTools';
 
 /**
  * `tool_call.tool_call` is a one-of. The key names the tool; mapping it to a
@@ -15,6 +21,7 @@ const TOOL_CALL_KEYS: Readonly<Record<string, string>> = Object.freeze({
   grepToolCall: 'grep',
   searchToolCall: 'search',
   todoToolCall: 'todo',
+  taskToolCall: 'task',
   mcpToolCall: 'mcp',
 });
 
@@ -35,20 +42,28 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
     case 'tool_call': {
       const toolCall = asRecord(record.tool_call);
       if (!toolCall) return [];
+      // The plan is the answer to a planning turn, so it joins the reply
+      // rather than hiding in a tool card.
+      const plan = asString(asRecord(asRecord(toolCall.createPlanToolCall)?.args)?.plan);
+      if (plan) return record.subtype === 'started' ? [{ type: 'text', content: `\n\n${plan.trim()}` }] : [];
+      const askQuestion = asRecord(toolCall.askQuestionToolCall);
+      if (askQuestion) return mapCursorAskQuestion(record, toolCall, askQuestion);
       const key = Object.keys(toolCall).find((k) => k in TOOL_CALL_KEYS);
       if (!key) return [];
-      const name = TOOL_CALL_KEYS[key];
       const body = asRecord(toolCall[key]) ?? {};
+      const name = cursorToolName(key, body);
+      const args = cursorToolArguments(key, body);
       const id = asString(record.call_id) ?? asString(toolCall.toolCallId);
 
       if (record.subtype === 'started') {
         return [{
           type: 'tool_call',
-          toolCall: { id, name, arguments: asRecord(body.args) ?? {} },
+          toolCall: { id, name, arguments: args },
         }];
       }
 
       if (record.subtype === 'completed') {
+        if (isQuestionTool(name) && isCursorQuestionRelease(body.result)) return [];
         return [{
           type: 'tool_result',
           toolResult: { id, name, result: buildCursorToolResult(name, body) },
@@ -71,6 +86,9 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
         type: 'complete',
         content: typeof record.result === 'string' ? record.result : undefined,
         usage: usage ?? undefined,
+        // The printer keeps only the latest `turnEnded` usage, so this is the
+        // last model call's prompt — the current fill — not the session sum.
+        ...(usage ? { contextFillTokens: usage.input_tokens } : {}),
         metadata: { sessionId: record.session_id, durationMs: record.duration_ms },
       }];
     }
@@ -78,6 +96,26 @@ export function mapCursorRecord(record: Record<string, unknown>): ProtocolEvent[
     default:
       return [];
   }
+}
+
+/**
+ * `cursor-agent -p` rejects its built-in question tool before anyone sees it,
+ * so the rejection is dropped and the question shown as a Nimbalyst form,
+ * answered through the same path as a released PromptForUserInput.
+ */
+function mapCursorAskQuestion(
+  record: Record<string, unknown>,
+  toolCall: Record<string, unknown>,
+  body: Record<string, unknown>,
+): ProtocolEvent[] {
+  if (record.subtype !== 'started') return [];
+  const id = asString(record.call_id) ?? asString(toolCall.toolCallId);
+  if (!id) return [];
+  const form = cursorAskQuestionToForm(asRecord(body.args) ?? {});
+  return [{
+    type: 'tool_call',
+    toolCall: { id, name: CURSOR_QUESTION_FORM_TOOL_NAME, arguments: { ...form } },
+  }];
 }
 
 /**
@@ -139,6 +177,29 @@ function buildCursorToolResult(name: string, body: Record<string, unknown>): Too
   return base;
 }
 
+function cursorToolName(key: string, body: Record<string, unknown>): string {
+  if (key !== 'mcpToolCall') return TOOL_CALL_KEYS[key] ?? key;
+  const args = asRecord(body.args);
+  const server = normalizeCursorMcpServer(asString(args?.providerIdentifier));
+  const tool = asString(args?.toolName) ?? asString(args?.name);
+  return server && tool ? `mcp__${server}__${tool}` : 'mcp';
+}
+
+function normalizeCursorMcpServer(server: string | undefined): string | undefined {
+  if (!server?.startsWith('plugin-')) return server;
+  const nimbalystOffset = server.indexOf('-nimbalyst');
+  return nimbalystOffset === -1 ? server : server.slice(nimbalystOffset + 1);
+}
+
+function cursorToolArguments(
+  key: string,
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const args = asRecord(body.args) ?? {};
+  if (key !== 'mcpToolCall') return args;
+  return asRecord(args.args) ?? {};
+}
+
 function extractAssistantText(record: Record<string, unknown>): string {
   if (typeof record.text === 'string') return record.text;
   const message = asRecord(record.message);
@@ -150,13 +211,26 @@ function extractAssistantText(record: Record<string, unknown>): string {
 }
 
 /**
- * Cursor reports cumulative counts with no context-window size, so there is no
- * honest fill percentage to derive — `contextReporting: 'token-counts'`.
- *
- * `inputTokens` excludes the cache, same as grok's frame: a measured `result`
- * carried 16,177 fresh input against 27,492 cache reads, so counting only the
- * former reported 16k for a session that had consumed ~44k. Cache reads and
- * writes are consumed input and belong in the input count.
+ * Cursor prints the window in the model name (`Claude Opus 5.5 1M High`) and
+ * nowhere else in stream-json. One explicit size is the denominator. A name
+ * with none (`Auto`, `Composer 2.5`) or with two stays without a window —
+ * guessing would turn the latest prompt into a made-up percentage.
+ */
+export function cursorContextWindowFromDisplayName(name: string | undefined): number | undefined {
+  if (!name) return undefined;
+  const matches = [...name.matchAll(/(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)([kKmM])(?![A-Za-z0-9])/g)];
+  if (matches.length !== 1) return undefined;
+  const magnitude = Number(matches[0][1]);
+  if (!Number.isFinite(magnitude) || magnitude <= 0) return undefined;
+  const tokens = Math.round(magnitude * (matches[0][2].toLowerCase() === 'm' ? 1_000_000 : 1_000));
+  return tokens > 0 ? tokens : undefined;
+}
+
+/**
+ * `inputTokens` excludes the cache: a measured `result` carried 16,177 fresh
+ * input against 27,492 cache reads, so counting only the former reported 16k
+ * for a prompt that had consumed ~44k. Cache reads and writes belong in the
+ * input count.
  */
 function normalizeCursorUsage(value: unknown): ProtocolEvent['usage'] | null {
   const usage = asRecord(value);

@@ -72,6 +72,7 @@ export function registerSessionPromptResponseHandler(): void {
           promptType === "request_user_input_request" &&
           (await isInteractivePromptClosed(sessionId, promptId))
         ) {
+          console.warn(`[SessionHandlers] Refused closed form response: sessionId=${sessionId}, promptId=${promptId}`);
           return { success: false, error: "This form is already closed." };
         }
         const { database } = await import("../database/PGLiteDatabaseWorker");

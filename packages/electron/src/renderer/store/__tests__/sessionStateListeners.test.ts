@@ -800,6 +800,22 @@ describe.each([
     expect(store.get(sessionProcessingAtom(sid))).toBe(false);
   });
 
+  it('keeps a released question pending when Cursor ends its turn', () => {
+    const sid = uniqueSessionId('released-question');
+    handlers.get('ai:requestUserInput')!({ sessionId: sid, promptId: 'form', args: {} });
+    store.set(sessionProcessingAtom(sid), true);
+
+    handlers.get('ai-session-state:event')!({
+      type, sessionId: sid, workspacePath: WS, hasReleasedInteractivePrompt: true,
+    });
+
+    expect(store.get(sessionProcessingAtom(sid))).toBe(false);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    expect(store.get(sessionPendingPromptsAtom(sid))).toEqual([expect.objectContaining({ promptId: 'form' })]);
+    handlers.get('ai:requestUserInputResolved')!({ sessionId: sid, promptId: 'form' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
   // Regression coverage for nimbalyst#116. arcenik86 reported the "Thinking…"
   // indicator stayed pinned after the assistant finished and only cleared on
   // Cancel. Root cause: commit 4e5dd9e7 (fix for #231) added a workspace-routed

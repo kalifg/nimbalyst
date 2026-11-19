@@ -30,6 +30,7 @@ import {
   setSessionPendingPrompt,
 } from '../pendingPromptPersistence';
 import { logger } from '../../../utils/logger';
+import { noteReleasedInteractivePrompt, hasReleasedInteractivePrompt } from '../../../mcp/tools/interactivePromptLiveness';
 
 it('warns with the session and reason when pending-prompt sync is not published', async () => {
   pushChange.mockResolvedValueOnce({ published: false, reason: 'index disconnected' });
@@ -54,6 +55,13 @@ describe('pending-prompt in-memory mirror (NIM-2208)', () => {
 
     await setSessionPendingPrompt('s1', false);
     expect(getSessionsWithPendingPrompt()).toEqual(['s2']);
+  });
+
+  it('retires a released question when its pending flag is explicitly cleared', async () => {
+    noteReleasedInteractivePrompt('released-session');
+    expect(hasReleasedInteractivePrompt('released-session')).toBe(true);
+    await setSessionPendingPrompt('released-session', false);
+    expect(hasReleasedInteractivePrompt('released-session')).toBe(false);
   });
 
   it('does not double-count a session whose bit is set twice', async () => {

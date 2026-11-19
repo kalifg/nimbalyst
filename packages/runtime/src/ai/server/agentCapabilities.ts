@@ -168,14 +168,15 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     contextReporting: 'token-counts',
   },
 
-  // Cursor's stream-json `result` carries inputTokens/outputTokens/
-  // cacheReadTokens, again with no denominator. Headless `--print` exposes no
-  // command catalog and no compaction call.
+  // Cursor's stream-json `result` is the latest turn's prompt (uncached input
+  // plus cache). The window is the size the model name states (`1M`, `200k`);
+  // names that don't state one stay without a percentage. Headless `--print`
+  // exposes no command catalog and no compaction call.
   'cursor-agent': {
     slashCommands: false,
     skills: false,
     compaction: 'unsupported',
-    contextReporting: 'token-counts',
+    contextReporting: 'context-window',
   },
 
   // Antigravity's `GetModelResponse` returns `{ response }` and nothing else --

@@ -38,6 +38,7 @@ import {
 import type { MCPServerConfig } from '../../../types/MCPServerConfig';
 import { safeJSONSerialize } from '../../../utils/serialization';
 import { AgentProtocolTranscriptAdapter } from './agentProtocol/AgentProtocolTranscriptAdapter';
+import { CursorTurnText } from './cursorTurnText';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
 
 /** Loaders the Electron main process injects once at startup. */
@@ -46,6 +47,9 @@ export interface HeadlessCliEnvironmentLoaders {
   shellEnvironmentLoader: (() => Record<string, string> | null) | null;
   enhancedPathLoader: (() => string) | null;
   executablePathLoader: (() => string | null) | null;
+  mcpEndpointDescriptorPathLoader?: (() => string) | null;
+  /** Local Claude-format plugin directories contributed by enabled extensions. */
+  extensionPluginPathsLoader?: ((workspacePath: string) => Promise<string[]>) | null;
 }
 
 /** Merge the login shell and enhanced PATH, then scrub credentials for turns and model discovery. */
@@ -273,6 +277,9 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
     const abortController = new AbortController();
     this.abortController = abortController;
     let fullText = '';
+    // Cursor's between-tool text is step narration. Keep the reply as the
+    // text after the last tool so the transcript is the answer, not the trail.
+    const cursorTurnText = this.getProviderName() === 'cursor-agent' ? new CursorTurnText() : null;
     let executablePath: string | undefined;
 
     try {
@@ -308,7 +315,12 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
         systemPrompt,
         mcpServers,
         permissionMode: permission.permissionMode ?? undefined,
-        raw: { permissionsPath: documentContext?.permissionsPath },
+        raw: {
+          permissionsPath: documentContext?.permissionsPath,
+          nimbalystSessionId: sessionId,
+          mcpEndpointDescriptorPath: this.getLoaders().mcpEndpointDescriptorPathLoader?.(),
+          extensionPluginPaths: await this.loadExtensionPluginPaths(workspacePath),
+        },
       };
       const session = isResumedSession
         ? await this.protocol.resumeSession(existingSessionId, sessionOptions)
@@ -368,13 +380,22 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
         for (const item of transcriptAdapter.processEvent(event)) {
           switch (item.kind) {
             case 'text':
+              if (cursorTurnText) {
+                cursorTurnText.push(item.text);
+                break;
+              }
               fullText += item.text;
               yield { type: 'text', content: item.text };
               break;
             case 'tool_call':
+              cursorTurnText?.toolStarted();
               yield { type: 'tool_call', toolCall: item.toolCall };
               break;
             case 'complete':
+              if (cursorTurnText) {
+                fullText = cursorTurnText.finish();
+                if (fullText) yield { type: 'text', content: fullText };
+              }
               if (sessionId && fullText) {
                 await this.storeAssistantResponse(sessionId, fullText);
                 await this.processTranscriptMessages(sessionId);
@@ -384,6 +405,12 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
                 content: item.event.content,
                 isComplete: true,
                 usage: item.event.usage,
+                ...(item.event.contextFillTokens !== undefined
+                  ? { contextFillTokens: item.event.contextFillTokens }
+                  : {}),
+                ...(item.event.contextWindow !== undefined
+                  ? { contextWindow: item.event.contextWindow }
+                  : {}),
               };
               break;
             case 'error':
@@ -549,6 +576,17 @@ export abstract class HeadlessCliAgentProvider extends BaseAgentProvider {
       }
     } catch {
       // Best effort -- the session reload catches up via ensureUpToDate.
+    }
+  }
+
+  private async loadExtensionPluginPaths(workspacePath: string): Promise<string[]> {
+    const loader = this.getLoaders().extensionPluginPathsLoader;
+    if (!loader) return [];
+    try {
+      return await loader(workspacePath);
+    } catch (error) {
+      console.warn(`[${this.descriptor.displayName}] Failed to load extension plugins:`, error);
+      return [];
     }
   }
 

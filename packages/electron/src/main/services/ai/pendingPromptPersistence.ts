@@ -1,3 +1,4 @@
+import { clearReleasedInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { warnIfUnpublished } from '@nimbalyst/runtime/sync/pushOutcome';
 /**
  * Persist the per-session "interactive prompt is open" bit to
@@ -64,6 +65,7 @@ export async function setSessionPendingPrompt(
   kind: PromptKind = 'approval',
 ): Promise<void> {
   if (!sessionId) return;
+  if (!hasPendingPrompt) clearReleasedInteractivePrompt(sessionId);
 
   // A prompt that is already open must not push again -- repeated sets would
   // burn the server's forced-push budget on a single blocked session.

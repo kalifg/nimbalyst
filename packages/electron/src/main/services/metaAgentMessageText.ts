@@ -40,6 +40,11 @@ export function extractMessageText(
 
   const record = parsed as Record<string, unknown>;
 
+  // Cursor stores each reasoning token as its own `thinking` row.
+  if (record.type === 'thinking') {
+    return null;
+  }
+
   if (typeof record.prompt === 'string' && record.prompt.trim()) {
     return record.prompt.trim();
   }
@@ -81,6 +86,26 @@ export function extractMessageText(
   }
 
   return null;
+}
+
+/**
+ * The headless agents (Cursor, Grok, Copilot) persist their CLI records
+ * verbatim and then one row in this shape with the whole reply for the turn.
+ * Their other rows are deltas and step narration the transcript never shows.
+ */
+export function isTurnFinalReply(rawContent: string): boolean {
+  let record: unknown;
+  try {
+    record = JSON.parse(rawContent);
+  } catch {
+    return false;
+  }
+  if (!isObject(record) || record.type !== 'item.completed' || !isObject(record.item)) return false;
+  const item = record.item;
+  return item.type === 'message'
+    && item.role === 'assistant'
+    && Array.isArray(item.content)
+    && item.content.some((part) => isObject(part) && part.type === 'output_text');
 }
 
 /**
