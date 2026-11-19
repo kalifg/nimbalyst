@@ -97,6 +97,7 @@ export interface PullRequestCheckRow {
 export interface PullRequestListFilters {
   state?: 'open' | 'closed' | 'all';
   authorLogin?: string;
+  remote?: string;
 }
 
 interface PullRequestDbRow {
@@ -269,14 +270,14 @@ export function createPullRequestsStore(db: PGliteLike, ensureDbReady?: EnsureRe
      * Upsert a PR row. Compound unique on (workspace_id, remote, number)
      * resolves the conflict and updates every mutable column.
      */
-    async upsertOne(row: PullRequestRow): Promise<void> {
+    async upsertOne(row: PullRequestRow): Promise<string> {
       await ensureReady();
 
       const reviewersJson = JSON.stringify(row.reviewers ?? []);
       const labelsJson = JSON.stringify(row.labels ?? []);
       const rawJson = JSON.stringify(row.raw ?? null);
 
-      await db.query(
+      const { rows } = await db.query<{ id: string }>(
         `INSERT INTO pull_requests (
           id, workspace_id, remote, number, title, body, state, is_draft,
           author_login, author_avatar_url, head_ref, head_sha, base_ref,
@@ -312,7 +313,8 @@ export function createPullRequestsStore(db: PGliteLike, ensureDbReady?: EnsureRe
           raw = EXCLUDED.raw,
           etag = EXCLUDED.etag,
           updated_at = EXCLUDED.updated_at,
-          fetched_at = EXCLUDED.fetched_at`,
+          fetched_at = EXCLUDED.fetched_at
+        RETURNING id`,
         [
           row.id,
           row.workspaceId,
@@ -343,17 +345,22 @@ export function createPullRequestsStore(db: PGliteLike, ensureDbReady?: EnsureRe
           new Date(row.fetchedAt),
         ],
       );
+      // Existing rows keep their IDs, including pre-workspace cache IDs.
+      // Return the stored ID so detail caches and persisted selections agree.
+      return rows[0].id;
     },
 
     /**
      * Upsert many PRs sequentially. Caller is responsible for grouping by
      * workspace; this method does no implicit filtering.
      */
-    async upsertList(rows: PullRequestRow[]): Promise<void> {
+    async upsertList(rows: PullRequestRow[]): Promise<PullRequestRow[]> {
       await ensureReady();
+      const saved: PullRequestRow[] = [];
       for (const row of rows) {
-        await this.upsertOne(row);
+        saved.push({ ...row, id: await this.upsertOne(row) });
       }
+      return saved;
     },
 
     async list(workspaceId: string, filters: PullRequestListFilters = {}): Promise<PullRequestRow[]> {
@@ -362,8 +369,14 @@ export function createPullRequestsStore(db: PGliteLike, ensureDbReady?: EnsureRe
       const clauses: string[] = ['workspace_id = $1'];
       const values: unknown[] = [workspaceId];
 
+      if (filters.remote) {
+        clauses.push(`remote = $${values.length + 1}`);
+        values.push(filters.remote);
+      }
       if (filters.state && filters.state !== 'all') {
-        clauses.push(`state = $${values.length + 1}`);
+        clauses.push(filters.state === 'closed'
+          ? `(state = $${values.length + 1} OR state = 'merged')`
+          : `state = $${values.length + 1}`);
         values.push(filters.state);
       }
       if (filters.authorLogin) {

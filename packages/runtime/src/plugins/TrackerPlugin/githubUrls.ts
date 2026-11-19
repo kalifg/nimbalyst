@@ -63,6 +63,13 @@ export function getRecordGithubReferences(
     if (ref) pushUnique(refs, ref);
   }
 
+  const origin = record.system.origin;
+  const originUrl = origin?.kind === 'external' ? origin.external?.url : undefined;
+  if (typeof originUrl === 'string') {
+    const ref = parseUrl(originUrl);
+    if (ref) pushUnique(refs, ref);
+  }
+
   for (let value of Object.values(record.fields)) {
     if (typeof value === 'string' && value.startsWith('{')) {
       try { value = JSON.parse(value); } catch { /* plain string, fall through */ }
