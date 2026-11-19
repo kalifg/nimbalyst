@@ -29,6 +29,8 @@ class DirtyEditorRegistry {
     }
   }
 
+  getDirtyCount(): number { return this.dirty.size; }
+
   isDirty(filePath: string): boolean {
     return this.dirty.has(filePath);
   }

@@ -1,3 +1,4 @@
+import { withLocalModWork, assertLocalModWorkAllowed, countLocalModTerminals } from './localModHandoff';
 /**
  * TerminalSessionManager - Manages PTY processes for terminal sessions
  *
@@ -802,7 +803,7 @@ export class TerminalSessionManager {
    * @param terminalId Unique terminal identifier
    * @param options Terminal options including workspacePath for store lookups
    */
-  async createTerminal(terminalId: string, options: TerminalOptions = {}): Promise<void> {
+  createTerminal = withLocalModWork(async (terminalId: string, options: TerminalOptions = {}): Promise<void> => {
     // If terminal already exists, just return
     if (this.terminals.has(terminalId)) {
       console.log(`[TerminalSessionManager] Terminal ${terminalId} already exists`);
@@ -894,7 +895,7 @@ export class TerminalSessionManager {
     };
 
     await this.registerTerminalProcess(terminalId, terminalProcess);
-  }
+  });
 
   /**
    * Wire a freshly-spawned PTY-backed terminal into the manager: stream output
@@ -1080,10 +1081,10 @@ export class TerminalSessionManager {
    * Returns the PTY child's pid, or undefined if the terminal already existed.
    * The child leads its own process group, so the pid is also the group id.
    */
-  async createProcessTerminal(
+  createProcessTerminal = withLocalModWork(async (
     terminalId: string,
     options: ProcessTerminalOptions
-  ): Promise<number | undefined> {
+  ): Promise<number | undefined> => {
     if (this.terminals.has(terminalId)) {
       console.log(`[TerminalSessionManager] Process terminal ${terminalId} already exists`);
       return undefined;
@@ -1146,7 +1147,7 @@ export class TerminalSessionManager {
 
     await this.registerTerminalProcess(terminalId, terminalProcess);
     return typeof ptyProcess.pid === 'number' ? ptyProcess.pid : undefined;
-  }
+  });
 
   /**
    * A live terminal's scrollback and how much of it has been trimmed, for
@@ -1223,7 +1224,12 @@ export class TerminalSessionManager {
   /**
    * Write data to a terminal (user input)
    */
+  getLocalModTerminalActivity(): { busy: number; untracked: number } {
+    return countLocalModTerminals(this.terminals.values());
+  }
+
   writeToTerminal(sessionId: string, data: string): void {
+    assertLocalModWorkAllowed();
     const terminal = this.terminals.get(sessionId);
     if (terminal) {
       terminal.pty.write(data);
